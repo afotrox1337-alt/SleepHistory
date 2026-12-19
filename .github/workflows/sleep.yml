@@ -1,0 +1,67 @@
+name: Nocturne History Gunluk Uyku Botu
+
+on:
+  schedule:
+    - cron: '0 19 * * *'
+    - cron: '0 12 */45 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  uyku-belgeseli-uret:
+    if: github.event.schedule != '0 12 */45 * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: FFmpeg ve kutuphaneleri yukle
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          pip install requests edge-tts gTTS Pillow google-auth google-api-python-client
+
+      - name: Uyku Belgeselini Uret ve Yayinla
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+        run: python sleep_bot.py
+
+      - name: Konu hafizasini kaydet ve depoyu aktif tut
+        run: |
+          git config --global user.name "Nocturne Bot"
+          git config --global user.email "bot@nocturnehistory.com"
+          date -u > son_calisma.txt
+          git add gecmis_uyku_konulari.txt son_calisma.txt 2>/dev/null || true
+          git commit -m "Gunluk uyku belgeseli ve aktiflik guncellemesi" || true
+          git pull --rebase origin main || true
+          git push origin main || true
+
+  github-60-gun-yenileme:
+    if: github.event.schedule == '0 12 */45 * *'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: 60 gunluk zamanlayiciyi yenile
+        run: |
+          git config --global user.name "Nocturne KeepAlive"
+          git config --global user.email "bot@nocturnehistory.com"
+          date -u > son_calisma.txt
+          git add son_calisma.txt
+          git commit -m "Keepalive: 60 gunluk zamanlayici yenilendi" || true
+          git pull --rebase origin main || true
+          git push origin main
