@@ -28,6 +28,7 @@ YT_CLIENT_SECRET = temizle(os.environ.get("YT_CLIENT_SECRET", ""))
 YT_REFRESH_TOKEN = temizle(os.environ.get("YT_REFRESH_TOKEN", ""))
 
 HAFIZA_DOSYASI = "gecmis_uyku_konulari.txt"
+AKTIF_MODELLER = None
 
 KONU_HAVUZU = [
     "A Quiet Night Inside the Great Library of Alexandria in 200 BC",
@@ -77,32 +78,104 @@ def gecmis_konu_kaydet(konu):
     with open(HAFIZA_DOSYASI, "a", encoding="utf-8") as f:
         f.write(konu.strip() + "\n")
 
-def gemini_istek(prompt, max_tokens=8192):
-    modeller = [
+def gemini_modellerini_kesfet():
+    global AKTIF_MODELLER
+    if AKTIF_MODELLER is not None:
+        return AKTIF_MODELLER
+
+    sabit_havuz = [
         "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro",
         "gemini-2.0-flash",
-        "gemini-1.5-flash"
+        "gemini-2.0-flash-001",
+        "gemini-2.0-flash-lite",
+        "gemini-2.0-flash-lite-001",
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
+        "gemini-pro-latest",
+        "gemini-1.5-flash",
+        "gemini-1.5-flash-latest",
+        "gemini-1.5-flash-8b",
+        "gemini-1.5-pro",
+        "gemma-3-27b-it",
+        "gemma-3-12b-it"
     ]
+
     host = "".join(["https", "://", "generativelanguage.googleapis.com"])
-    for model in modeller:
-        url = f"{host}/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
-        payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": 0.72,
-                "maxOutputTokens": max_tokens
+    bulunanlar = []
+    try:
+        r = requests.get(f"{host}/v1beta/models?key={GEMINI_KEY}", timeout=25)
+        if r.status_code == 200:
+            for m in r.json().get("models", []):
+                methods = m.get("supportedGenerationMethods", [])
+                if "generateContent" in methods:
+                    ad = m.get("name", "").replace("models/", "").strip()
+                    if any(k in ad for k in ["gemini", "gemma"]) and not any(
+                        yasak in ad for yasak in ["embedding", "imagen", "veo", "aqa", "tts", "audio", "robotics", "computer-use"]
+                    ):
+                        bulunanlar.append(ad)
+    except Exception as e:
+        print(f"Model listesi kesif uyarisi: {e}")
+
+    birlesik = []
+    for m in sabit_havuz + bulunanlar:
+        if m and m not in birlesik:
+            birlesik.append(m)
+
+    AKTIF_MODELLER = birlesik
+    print(f"Aktif Gemini model havuzu ({len(AKTIF_MODELLER)} model): {', '.join(AKTIF_MODELLER[:8])}...")
+    return AKTIF_MODELLER
+
+def gemini_istek(prompt, max_tokens=8192):
+    if not GEMINI_KEY:
+        raise RuntimeError("GEMINI_API_KEY bos! GitHub Secrets ayarini kontrol et.")
+
+    modeller = gemini_modellerini_kesfet()
+    host = "".join(["https", "://", "generativelanguage.googleapis.com"])
+    son_hata = ""
+
+    for tur in range(2):
+        for model in modeller:
+            url = f"{host}/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
+            payload = {
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "temperature": 0.72,
+                    "maxOutputTokens": max_tokens
+                }
             }
-        }
-        for deneme in range(3):
             try:
-                r = requests.post(url, json=payload, timeout=110)
+                r = requests.post(url, json=payload, timeout=120)
                 if r.status_code == 200:
                     veri = r.json()
-                    return veri["candidates"][0]["content"]["parts"][0]["text"]
-                time.sleep(5)
-            except Exception:
-                time.sleep(5)
-    raise RuntimeError("Gemini API yanit vermedi.")
+                    adaylar = veri.get("candidates", [])
+                    if adaylar and "content" in adaylar[0]:
+                        parcalar = adaylar[0]["content"].get("parts", [])
+                        metin = "".join(p.get("text", "") for p in parcalar).strip()
+                        if len(metin) > 20:
+                            return metin
+                elif r.status_code == 429:
+                    son_hata = f"{model} -> 429 Kota/Hiz Limiti"
+                    print(f"Kota dolu ({model}), siradaki modele geciliyor...")
+                    time.sleep(2)
+                    continue
+                elif r.status_code in (400, 404):
+                    son_hata = f"{model} -> {r.status_code}: {r.text[:140]}"
+                    continue
+                else:
+                    son_hata = f"{model} -> HTTP {r.status_code}: {r.text[:140]}"
+                    print(f"Gecici yanit ({model}): HTTP {r.status_code}")
+                    time.sleep(3)
+            except Exception as e:
+                son_hata = f"{model} -> {e}"
+                time.sleep(2)
+
+        if tur == 0:
+            print("Ilk turda tum modeller denendi, 15 sn bekleyip ikinci tura geciliyor...")
+            time.sleep(15)
+
+    raise RuntimeError(f"Tum Gemini modelleri denendi ancak yanit alinamadi. Son hata: {son_hata}")
 
 def konu_sec():
     gecmis = gecmis_konulari_oku()
