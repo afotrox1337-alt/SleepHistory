@@ -86,16 +86,12 @@ def gemini_modellerini_kesfet():
     sabit_havuz = [
         "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
-        "gemini-2.5-pro",
         "gemini-2.0-flash",
-        "gemini-2.0-flash-001",
         "gemini-2.0-flash-lite",
-        "gemini-2.0-flash-lite-001",
         "gemini-flash-latest",
         "gemini-flash-lite-latest",
-        "gemini-pro-latest",
+        "gemini-2.5-pro",
         "gemini-1.5-flash",
-        "gemini-1.5-flash-latest",
         "gemini-1.5-flash-8b",
         "gemini-1.5-pro",
         "gemma-3-27b-it",
@@ -105,7 +101,7 @@ def gemini_modellerini_kesfet():
     host = "".join(["https", "://", "generativelanguage.googleapis.com"])
     bulunanlar = []
     try:
-        r = requests.get(f"{host}/v1beta/models?key={GEMINI_KEY}", timeout=25)
+        r = requests.get(f"{host}/v1beta/models?key={GEMINI_KEY}", timeout=20)
         if r.status_code == 200:
             for m in r.json().get("models", []):
                 methods = m.get("supportedGenerationMethods", [])
@@ -116,7 +112,7 @@ def gemini_modellerini_kesfet():
                     ):
                         bulunanlar.append(ad)
     except Exception as e:
-        print(f"Model listesi kesif uyarisi: {e}")
+        print(f"Model kesif uyarisi: {e}", flush=True)
 
     birlesik = []
     for m in sabit_havuz + bulunanlar:
@@ -124,7 +120,7 @@ def gemini_modellerini_kesfet():
             birlesik.append(m)
 
     AKTIF_MODELLER = birlesik
-    print(f"Aktif Gemini model havuzu ({len(AKTIF_MODELLER)} model): {', '.join(AKTIF_MODELLER[:8])}...")
+    print(f"Aktif Gemini model havuzu ({len(AKTIF_MODELLER)} model) hazir.", flush=True)
     return AKTIF_MODELLER
 
 def gemini_istek(prompt, max_tokens=8192):
@@ -146,7 +142,7 @@ def gemini_istek(prompt, max_tokens=8192):
                 }
             }
             try:
-                r = requests.post(url, json=payload, timeout=120)
+                r = requests.post(url, json=payload, timeout=90)
                 if r.status_code == 200:
                     veri = r.json()
                     adaylar = veri.get("candidates", [])
@@ -156,24 +152,21 @@ def gemini_istek(prompt, max_tokens=8192):
                         if len(metin) > 20:
                             return metin
                 elif r.status_code == 429:
-                    son_hata = f"{model} -> 429 Kota/Hiz Limiti"
-                    print(f"Kota dolu ({model}), siradaki modele geciliyor...")
-                    time.sleep(2)
+                    son_hata = f"{model} -> 429 Kota"
+                    time.sleep(1)
                     continue
                 elif r.status_code in (400, 404):
-                    son_hata = f"{model} -> {r.status_code}: {r.text[:140]}"
+                    son_hata = f"{model} -> {r.status_code}"
                     continue
                 else:
-                    son_hata = f"{model} -> HTTP {r.status_code}: {r.text[:140]}"
-                    print(f"Gecici yanit ({model}): HTTP {r.status_code}")
-                    time.sleep(3)
+                    son_hata = f"{model} -> HTTP {r.status_code}"
+                    time.sleep(2)
             except Exception as e:
                 son_hata = f"{model} -> {e}"
-                time.sleep(2)
+                time.sleep(1)
 
         if tur == 0:
-            print("Ilk turda tum modeller denendi, 15 sn bekleyip ikinci tura geciliyor...")
-            time.sleep(15)
+            time.sleep(10)
 
     raise RuntimeError(f"Tum Gemini modelleri denendi ancak yanit alinamadi. Son hata: {son_hata}")
 
@@ -184,15 +177,14 @@ def konu_sec():
         return random.choice(kalanlar)
     prompt = (
         "Generate ONE unique, calming, atmospheric historical sleep story topic "
-        "about peaceful everyday life in an ancient or historical setting (e.g., quiet library, "
-        "rainy historic city, candlelit workshop, mountain observatory, coastal lighthouse). "
+        "about peaceful everyday life in an ancient or historical setting. "
         f"Do NOT repeat any of these: {', '.join(gecmis[-30:])}. "
         "Return ONLY the topic title in English, nothing else."
     )
     return gemini_istek(prompt, max_tokens=150).strip().strip('"')
 
 def uyku_senaryosu_yaz(konu):
-    print(f"8 bolumluk derin uyku senaryosu yaziliyor: {konu}")
+    print(f"8 bolumluk derin uyku senaryosu yaziliyor: {konu}", flush=True)
     bolum_basliklari = [
         "Arrival & Gentle Relaxation",
         "The Setting, Architecture & Quiet Atmosphere",
@@ -207,6 +199,7 @@ def uyku_senaryosu_yaz(konu):
     onceki_ozet = ""
 
     for idx, bolum in enumerate(bolum_basliklari, 1):
+        print(f"Senaryo bolum {idx}/8 yaziliyor...", flush=True)
         ozel_talimat = ""
         if idx == 1:
             ozel_talimat = (
@@ -223,7 +216,7 @@ def uyku_senaryosu_yaz(konu):
         baglam = f"Continue seamlessly from where the previous part ended: '{onceki_ozet}'\n" if onceki_ozet else ""
 
         prompt = (
-            f"You are a master soothing sleep-story narrator (like calm bedtime history podcasts). "
+            f"You are a master soothing sleep-story narrator. "
             f"Write Part {idx} of 8 for a deeply relaxing historical sleep documentary titled '{konu}'.\n"
             f"Focus of this chapter: {bolum}.\n"
             f"{baglam}"
@@ -232,7 +225,7 @@ def uyku_senaryosu_yaz(konu):
             "- Write approximately 650 to 750 words of rich, sensory, slow-paced prose.\n"
             "- Focus on soft textures, gentle sounds (light rain, crackling fire, rustling parchment, "
             "distant footsteps, soft wind), warm candlelight, cool night air, and fascinating historical details.\n"
-            "- NO battles, NO violence, NO shouting, NO sudden plot twists, NO bullet points, NO headings, NO markdown.\n"
+            "- NO battles, NO violence, NO shouting, NO bullet points, NO headings, NO markdown.\n"
             "- Write ONLY continuous, soothing spoken paragraphs."
         )
         parca = gemini_istek(prompt)
@@ -240,36 +233,38 @@ def uyku_senaryosu_yaz(konu):
         cumleler = parca.split(".")
         onceki_ozet = ".".join(cumleler[-3:]).strip() if len(cumleler) >= 3 else parca[-250:]
         tam_metin_parcalari.append((bolum, parca))
-        time.sleep(2)
 
     return tam_metin_parcalari
 
 def ses_uret(metin, cikti_dosyasi, bolum_no):
-    ses_adi = "en-US-AndrewMultilingualNeural"
-    hiz = "-11%" if bolum_no <= 4 else ("-14%" if bolum_no <= 6 else "-16%")
-    perde = "-2Hz" if bolum_no <= 5 else "-4Hz"
-
+    ham_mp3 = f"ham_{cikti_dosyasi}"
     for deneme in range(4):
         try:
-            cmd = [
-                "edge-tts",
-                "--voice", ses_adi,
-                f"--rate={hiz}",
-                f"--pitch={perde}",
-                "--text", metin,
-                "--write-media", cikti_dosyasi
-            ]
-            subprocess.run(cmd, check=True, timeout=200)
-            if os.path.exists(cikti_dosyasi) and os.path.getsize(cikti_dosyasi) > 1000:
-                return
-        except Exception:
+            tts = gTTS(text=metin, lang="en", tld="co.uk", slow=False)
+            tts.save(ham_mp3)
+            if os.path.exists(ham_mp3) and os.path.getsize(ham_mp3) > 1000:
+                break
+        except Exception as e:
+            print(f"gTTS deneme {deneme+1} uyarisi: {e}", flush=True)
             time.sleep(3)
-    tts = gTTS(text=metin, lang="en", slow=False)
-    tts.save(cikti_dosyasi)
+
+    pitch_orani = 0.89 if bolum_no <= 4 else (0.87 if bolum_no <= 6 else 0.85)
+    hiz_carpani = 0.94 / pitch_orani if bolum_no <= 4 else (0.90 / pitch_orani)
+
+    subprocess.run([
+        "ffmpeg", "-y", "-loglevel", "error", "-i", ham_mp3,
+        "-af", f"asetrate=24000*{pitch_orani},aresample=24000,atempo={hiz_carpani:.4f}",
+        "-c:a", "libmp3lame", "-b:a", "128k", cikti_dosyasi
+    ], check=True)
+
+    try:
+        os.remove(ham_mp3)
+    except Exception:
+        pass
 
 def sessizlik_uret(sure_sn, dosya_adi):
     subprocess.run([
-        "ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono",
+        "ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono",
         "-t", str(sure_sn), "-c:a", "libmp3lame", "-b:a", "64k", dosya_adi
     ], check=True)
 
@@ -305,37 +300,32 @@ def altyazi_vtt_olustur(bolum_kayitlari, cikti="altyazi.vtt"):
     return cikti
 
 def pixabay_sahneleri_indir(konu):
+    print("Gece modu Pixabay sahneleri indiriliyor...", flush=True)
     temel_sorgular = [
         "candlelight dark",
         "rain window night",
         "old library books",
         "fireplace cozy dark",
         "night sky stars mountains",
-        "ancient ruins mist",
-        "lantern dark street",
-        "ocean waves night moon"
+        "lantern dark street"
     ]
-    konu_kelimeleri = [w for w in re.findall(r'[A-Za-z]+', konu) if len(w) > 4][:2]
-    if konu_kelimeleri:
-        temel_sorgular.append(" ".join(konu_kelimeleri) + " night")
-
     host = "".join(["https", "://", "pixabay.com"])
     indirilenler = []
 
     for i, sorgu in enumerate(temel_sorgular):
         url = (
             f"{host}/api/videos/?key={PIXABAY_KEY}"
-            f"&q={requests.utils.quote(sorgu)}&orientation=horizontal&per_page=6"
+            f"&q={requests.utils.quote(sorgu)}&orientation=horizontal&per_page=5"
         )
         try:
-            r = requests.get(url, timeout=30)
+            r = requests.get(url, timeout=25)
             if r.status_code == 200:
                 hits = r.json().get("hits", [])
                 if hits:
                     secilen = random.choice(hits)
                     video_url = secilen["videos"]["medium"]["url"]
                     dosya_adi = f"ham_sahne_{i}.mp4"
-                    vr = requests.get(video_url, timeout=60)
+                    vr = requests.get(video_url, timeout=45)
                     with open(dosya_adi, "wb") as f:
                         f.write(vr.content)
                     if os.path.getsize(dosya_adi) > 50000:
@@ -346,8 +336,8 @@ def pixabay_sahneleri_indir(konu):
     if not indirilenler:
         yedek = "ham_sahne_yedek.mp4"
         subprocess.run([
-            "ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=#07090e:s=1280x720:d=15",
-            "-vf", "noise=alls=8:allf=t+u,vignette=PI/3.5", "-c:v", "libx264", "-pix_fmt", "yuv420p", yedek
+            "ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=#07090e:s=1280x720:d=15",
+            "-vf", "noise=alls=8:allf=t+u,vignette=PI/3.5", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", yedek
         ], check=True)
         indirilenler.append(yedek)
 
@@ -356,14 +346,14 @@ def pixabay_sahneleri_indir(konu):
     for idx, ham in enumerate(indirilenler):
         temiz = f"klip_{idx}.mp4"
         subprocess.run([
-            "ffmpeg", "-y", "-i", ham, "-t", "14",
+            "ffmpeg", "-y", "-loglevel", "error", "-i", ham, "-t", "12",
             "-vf", (
-                "scale=1340:754:force_original_aspect_ratio=increase,"
+                "scale=1280:720:force_original_aspect_ratio=increase,"
                 "crop=1280:720:(iw-1280)/2:(ih-720)/2,"
                 "eq=brightness=-0.22:contrast=0.90:saturation=0.70,"
                 "vignette=PI/3.2,fps=24"
             ),
-            "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", temiz
+            "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p", temiz
         ], check=True)
         temiz_klipler.append(temiz)
         try:
@@ -389,7 +379,6 @@ def thumbnail_olustur(konu, sure_dk, cikti="thumbnail.jpg"):
         draw.ellipse((sx, sy, sx + boyut, sy + boyut), fill=(parlaklik, parlaklik - 10, parlaklik - 30))
 
     draw.rectangle((28, 28, 1252, 692), outline=(185, 150, 55), width=2)
-
     draw.ellipse((565, 65, 715, 215), fill=(238, 222, 175))
     draw.ellipse((598, 52, 738, 192), fill=(8, 11, 20))
 
@@ -462,9 +451,9 @@ def oynatma_listesine_ekle(youtube, video_id):
                 }
             }
         ).execute()
-        print("Video otomatik olarak uyku oynatma listesine eklendi.")
+        print("Video otomatik olarak uyku oynatma listesine eklendi.", flush=True)
     except Exception as e:
-        print(f"Playlist uyarisi: {e}")
+        print(f"Playlist uyarisi: {e}", flush=True)
 
 def sabitlenen_yorum_at(youtube, video_id):
     try:
@@ -484,15 +473,15 @@ def sabitlenen_yorum_at(youtube, video_id):
                 }
             }
         ).execute()
-        print("Etkilesim yorumu paylasildi.")
+        print("Etkilesim yorumu paylasildi.", flush=True)
     except Exception as e:
-        print(f"Yorum uyarisi: {e}")
+        print(f"Yorum uyarisi: {e}", flush=True)
 
 def shorts_fragman_uretip_yukle(youtube, ana_video, ana_video_id, konu):
     shorts_dosya = "sleep_trailer_shorts.mp4"
     try:
         subprocess.run([
-            "ffmpeg", "-y", "-i", ana_video, "-t", "55",
+            "ffmpeg", "-y", "-loglevel", "error", "-i", ana_video, "-t", "55",
             "-vf", (
                 "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,"
                 "scale=1080:1920,"
@@ -501,7 +490,7 @@ def shorts_fragman_uretip_yukle(youtube, ana_video, ana_video_id, konu):
                 "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:"
                 "text='FULL SLEEP STORY ON CHANNEL':fontcolor=white:fontsize=34:x=(w-text_w)/2:y=1620"
             ),
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "128k", shorts_dosya
         ], check=True)
 
@@ -521,16 +510,17 @@ def shorts_fragman_uretip_yukle(youtube, ana_video, ana_video_id, konu):
                 "selfDeclaredMadeForKids": False
             }
         }
-        media = MediaFileUpload(shorts_dosya, chunksize=2 * 1024 * 1024, resumable=True)
+        media = MediaFileUpload(shorts_dosya, chunksize=4 * 1024 * 1024, resumable=True)
         req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
         resp = None
         while resp is None:
             _, resp = req.next_chunk()
-        print(f"Tanitim Shorts videosu da yayinlandi! ID: {resp['id']}")
+        print(f"Tanitim Shorts videosu da yayinlandi! ID: {resp['id']}", flush=True)
     except Exception as e:
-        print(f"Shorts fragman uyarisi: {e}")
+        print(f"Shorts fragman uyarisi: {e}", flush=True)
 
 def youtube_yukle(video_dosyasi, thumb_dosyasi, vtt_dosyasi, baslik, aciklama, etiketler, konu):
+    print("YouTube'a yukleme basliyor...", flush=True)
     token_uri = "".join(["https", "://", "oauth2.googleapis.com", "/token"])
     creds = Credentials(
         token=None,
@@ -556,7 +546,7 @@ def youtube_yukle(video_dosyasi, thumb_dosyasi, vtt_dosyasi, baslik, aciklama, e
         }
     }
 
-    media = MediaFileUpload(video_dosyasi, chunksize=4 * 1024 * 1024, resumable=True)
+    media = MediaFileUpload(video_dosyasi, chunksize=8 * 1024 * 1024, resumable=True)
     request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
 
     response = None
@@ -564,7 +554,7 @@ def youtube_yukle(video_dosyasi, thumb_dosyasi, vtt_dosyasi, baslik, aciklama, e
         status, response = request.next_chunk()
 
     video_id = response["id"]
-    print(f"Ana uyku belgeseli yayinlandi! Video ID: {video_id}")
+    print(f"Ana uyku belgeseli yayinlandi! Video ID: {video_id}", flush=True)
 
     try:
         youtube.thumbnails().set(
@@ -572,7 +562,7 @@ def youtube_yukle(video_dosyasi, thumb_dosyasi, vtt_dosyasi, baslik, aciklama, e
             media_body=MediaFileUpload(thumb_dosyasi)
         ).execute()
     except Exception as e:
-        print(f"Thumbnail uyarisi: {e}")
+        print(f"Thumbnail uyarisi: {e}", flush=True)
 
     try:
         youtube.captions().insert(
@@ -587,9 +577,9 @@ def youtube_yukle(video_dosyasi, thumb_dosyasi, vtt_dosyasi, baslik, aciklama, e
             },
             media_body=MediaFileUpload(vtt_dosyasi, mimetype="text/vtt")
         ).execute()
-        print("Zaman kodlu VTT altyazi dosyasi YouTube'a eklendi.")
+        print("Zaman kodlu VTT altyazi dosyasi YouTube'a eklendi.", flush=True)
     except Exception as e:
-        print(f"Altyazi uyarisi: {e}")
+        print(f"Altyazi uyarisi: {e}", flush=True)
 
     oynatma_listesine_ekle(youtube, video_id)
     sabitlenen_yorum_at(youtube, video_id)
@@ -609,112 +599,4 @@ def main():
 
     ses_dosyalari = []
     bolum_kayitlari = []
-    chapter_satirlari = ["00:00 Calming Intro & Deep Breathing"]
-    toplam_sure = 0.0
-
-    for idx, (baslik, metin) in enumerate(bolumler, 1):
-        dosya = f"bolum_{idx}.mp3"
-        print(f"Seslendiriliyor ({idx}/8): {baslik}")
-        ses_uret(metin, dosya, idx)
-        baslangic = toplam_sure
-        chapter_satirlari.append(f"{zaman_damgasi_formatla(baslangic)} {baslik}")
-        s = sure_al(dosya)
-        toplam_sure += s
-        bolum_kayitlari.append((baslangic, toplam_sure, metin))
-        ses_dosyalari.append(dosya)
-        if idx < 8:
-            ses_dosyalari.append(sessizlik_dosyasi)
-            toplam_sure += 3.5
-
-    vtt_dosyasi = altyazi_vtt_olustur(bolum_kayitlari)
-
-    with open("ses_listesi.txt", "w", encoding="utf-8") as f:
-        for s_dosya in ses_dosyalari:
-            f.write(f"file '{s_dosya}'\n")
-
-    subprocess.run([
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "ses_listesi.txt",
-        "-c", "copy", "birlesik_ses.mp3"
-    ], check=True)
-
-    final_ses_suresi = sure_al("birlesik_ses.mp3")
-    sure_dk = final_ses_suresi / 60.0
-    print(f"Toplam derin uyku anlatim suresi: {sure_dk:.1f} dakika")
-
-    gurultu_tipi = "pink" if any(k in konu.lower() for k in ["rain", "ocean", "sea", "voyage", "river", "fog"]) else "brown"
-    lowpass_hz = "480" if gurultu_tipi == "pink" else "340"
-
-    toplam_render_sure = final_ses_suresi + 6
-    fade_baslangic = max(10, toplam_render_sure - 12)
-
-    subprocess.run([
-        "ffmpeg", "-y",
-        "-i", "birlesik_ses.mp3",
-        "-f", "lavfi", "-i", f"anoisesrc=d={toplam_render_sure}:c={gurultu_tipi}:r=44100:a=0.016",
-        "-f", "lavfi", "-i", f"sine=frequency=100:sample_rate=44100:duration={toplam_render_sure}",
-        "-f", "lavfi", "-i", f"sine=frequency=102.5:sample_rate=44100:duration={toplam_render_sure}",
-        "-filter_complex",
-        "[0:a]equalizer=f=110:t=q:w=1:g=3.5,equalizer=f=5200:t=q:w=1.5:g=-4.5,acompressor=threshold=-20dB:ratio=2.5:attack=20:release=250,loudnorm=I=-19:TP=-2:LRA=11[voice];"
-        f"[1:a]lowpass=f={lowpass_hz},afade=t=in:st=0:d=5[amb];"
-        "[2:a][3:a]amerge=inputs=2,volume=0.004[binaural];"
-        "[voice][amb][binaural]amix=inputs=3:duration=first:dropout_transition=5,afade=t=out:st=" + f"{fade_baslangic:.1f}" + ":d=10[out]",
-        "-map", "[out]", "-c:a", "aac", "-b:a", "128k", "final_ses.m4a"
-    ], check=True)
-
-    klipler = pixabay_sahneleri_indir(konu)
-    with open("video_listesi.txt", "w", encoding="utf-8") as f:
-        for tur in range(3):
-            kopya = list(klipler)
-            random.shuffle(kopya)
-            for k in kopya:
-                f.write(f"file '{k}'\n")
-
-    subprocess.run([
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "video_listesi.txt",
-        "-c", "copy", "dongu_taban.mp4"
-    ], check=True)
-
-    print("Gece modu sinematik uyku videosu birlestiriliyor...")
-    subprocess.run([
-        "ffmpeg", "-y",
-        "-stream_loop", "-1", "-i", "dongu_taban.mp4",
-        "-i", "final_ses.m4a",
-        "-t", str(toplam_render_sure),
-        "-c:v", "copy",
-        "-c:a", "copy",
-        "-shortest",
-        "final_uyku_belgeseli.mp4"
-    ], check=True)
-
-    thumb = thumbnail_olustur(konu, sure_dk)
-
-    baslik_kaliplari = [
-        f"Fall Asleep to {konu} | Calm History Story for Sleep",
-        f"Boring History for Sleep: {konu} (Soothing Narration)",
-        f"{konu} — Calming Bedtime History Documentary for Deep Sleep"
-    ]
-    youtube_baslik = random.choice(baslik_kaliplari)
-
-    chapters_metni = "\n".join(chapter_satirlari)
-    youtube_aciklama = (
-        f"Close your eyes, slow your breathing, and drift into deep, uninterrupted sleep with this calming historical story: {konu}.\n\n"
-        "Crafted with gentle, slow-paced storytelling, subtle 2.5 Hz Delta relaxation frequencies, soft night ambience, "
-        "and dim, eye-friendly visuals designed for dark bedrooms.\n\n"
-        "Chapters:\n"
-        f"{chapters_metni}\n\n"
-        "Subscribe to Nocturne History for daily bedtime history stories and soothing documentaries.\n\n"
-        "#sleephistory #boringhistoryforsleep #bedtimestories #calmhistory #sleepdocumentary #fallasleepfast #relaxingnarration"
-    )
-    etiketler = [
-        "sleep history", "boring history for sleep", "history for sleep",
-        "fall asleep to history", "calm history documentary", "bedtime history story",
-        "soothing voice history", "ancient history sleep", "nocturne history",
-        "sleep stories for grown ups", "relaxing history", "history to fall asleep to"
-    ]
-
-    youtube_yukle("final_uyku_belgeseli.mp4", thumb, vtt_dosyasi, youtube_baslik, youtube_aciklama, etiketler, konu)
-    gecmis_konu_kaydet(konu)
-    print("Tum islemler kusursuz sekilde tamamlandi!")
-
-if __name__ == "__main__":
-    main()
+    chapter_satirlari = ["00
