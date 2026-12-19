@@ -186,14 +186,14 @@ def konu_sec():
 def uyku_senaryosu_yaz(konu):
     print(f"8 bolumluk derin uyku senaryosu yaziliyor: {konu}", flush=True)
     bolum_basliklari = [
-        "Arrival & Gentle Relaxation",
-        "The Setting, Architecture & Quiet Atmosphere",
-        "Tools, Textures & Everyday Craftsmanship",
-        "Midday Stillness & Slow Rhythms of Life",
-        "Afternoon Light & Distant Ambient Sounds",
-        "Dusk, Lanterns & Evening Preparations",
-        "Nightfall, Shadows & Quiet Contemplation",
-        "Deep Midnight & Peaceful Slumber"
+        "Stepping Into the Quiet Past",
+        "Architecture, Shadows and Evening Air",
+        "Tools, Textures and Everyday Craftsmanship",
+        "Slow Rhythms of Daily Life",
+        "Distant Sounds and Gentle Twilight",
+        "Lantern Light and Evening Preparations",
+        "Deep Night and Quiet Contemplation",
+        "Midnight Stillness and Peaceful Slumber"
     ]
     tam_metin_parcalari = []
     onceki_ozet = ""
@@ -203,9 +203,9 @@ def uyku_senaryosu_yaz(konu):
         ozel_talimat = ""
         if idx == 1:
             ozel_talimat = (
-                "Begin the very first 3 sentences by gently inviting the listener to close their eyes, "
-                "let their shoulders drop, slow their breathing, and leave the worries of the day behind "
-                "before smoothly stepping into the historical world."
+                "Start immediately with a vivid, deeply atmospheric sensory hook placing the listener right inside "
+                "this historical world in the first 2 sentences (no generic greeting), then smoothly invite them "
+                "to slow their breathing, relax their shoulders, and drift through the story."
             )
         elif idx == 8:
             ozel_talimat = (
@@ -222,7 +222,7 @@ def uyku_senaryosu_yaz(konu):
             f"{baglam}"
             f"{ozel_talimat}\n"
             "Strict Rules:\n"
-            "- Write approximately 650 to 750 words of rich, sensory, slow-paced prose.\n"
+            "- Write approximately 700 to 800 words of rich, sensory, slow-paced prose.\n"
             "- Focus on soft textures, gentle sounds (light rain, crackling fire, rustling parchment, "
             "distant footsteps, soft wind), warm candlelight, cool night air, and fascinating historical details.\n"
             "- NO battles, NO violence, NO shouting, NO bullet points, NO headings, NO markdown.\n"
@@ -280,7 +280,8 @@ def vtt_zaman(sn):
     saat = int(sn // 3600)
     dk = int((sn % 3600) // 60)
     saniye = sn % 60
-    return f"{saat:02d}:{dk:02d}:{saniye:06.3f}"
+    sep = ":"
+    return f"{saat:02d}{sep}{dk:02d}{sep}{saniye:06.3f}"
 
 def altyazi_vtt_olustur(bolum_kayitlari, cikti="altyazi.vtt"):
     with open(cikti, "w", encoding="utf-8") as f:
@@ -300,7 +301,7 @@ def altyazi_vtt_olustur(bolum_kayitlari, cikti="altyazi.vtt"):
     return cikti
 
 def pixabay_sahneleri_indir(konu):
-    print("Gece modu Pixabay sahneleri indiriliyor...", flush=True)
+    print("Konuya ozel gece modu sahneleri indiriliyor...", flush=True)
     temel_sorgular = [
         "candlelight dark",
         "rain window night",
@@ -309,13 +310,17 @@ def pixabay_sahneleri_indir(konu):
         "night sky stars mountains",
         "lantern dark street"
     ]
+    anahtar_kelimeler = [w for w in re.findall(r'[A-Za-z]+', konu) if len(w) > 4][:2]
+    if anahtar_kelimeler:
+        temel_sorgular.append(" ".join(anahtar_kelimeler) + " night")
+
     host = "".join(["https", "://", "pixabay.com"])
     indirilenler = []
 
     for i, sorgu in enumerate(temel_sorgular):
         url = (
             f"{host}/api/videos/?key={PIXABAY_KEY}"
-            f"&q={requests.utils.quote(sorgu)}&orientation=horizontal&per_page=5"
+            f"&q={requests.utils.quote(sorgu)}&orientation=horizontal&per_page=6"
         )
         try:
             r = requests.get(url, timeout=25)
@@ -342,15 +347,19 @@ def pixabay_sahneleri_indir(konu):
         indirilenler.append(yedek)
 
     random.shuffle(indirilenler)
+    parlaklik = round(random.uniform(-0.25, -0.19), 2)
+    kontrast = round(random.uniform(0.86, 0.94), 2)
+    doygunluk = round(random.uniform(0.62, 0.78), 2)
+
     temiz_klipler = []
     for idx, ham in enumerate(indirilenler):
         temiz = f"klip_{idx}.mp4"
         subprocess.run([
             "ffmpeg", "-y", "-loglevel", "error", "-i", ham, "-t", "12",
             "-vf", (
-                "scale=1280:720:force_original_aspect_ratio=increase,"
+                "scale=1340:754:force_original_aspect_ratio=increase,"
                 "crop=1280:720:(iw-1280)/2:(ih-720)/2,"
-                "eq=brightness=-0.22:contrast=0.90:saturation=0.70,"
+                f"eq=brightness={parlaklik}:contrast={kontrast}:saturation={doygunluk},"
                 "vignette=PI/3.2,fps=24"
             ),
             "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p", temiz
@@ -363,14 +372,20 @@ def pixabay_sahneleri_indir(konu):
     return temiz_klipler
 
 def thumbnail_olustur(konu, sure_dk, cikti="thumbnail.jpg"):
-    img = Image.new("RGB", (1280, 720), color=(9, 12, 20))
+    paletler = [
+        ((9, 12, 20), (215, 178, 65)),
+        ((14, 10, 22), (222, 184, 82)),
+        ((8, 16, 20), (205, 175, 75))
+    ]
+    baz_renk, altin_renk = random.choice(paletler)
+    img = Image.new("RGB", (1280, 720), color=baz_renk)
     draw = ImageDraw.Draw(img)
 
     for y in range(720):
         ton = int(6 + (y / 720) * 18)
         draw.line([(0, y), (1280, y)], fill=(ton, ton + 2, ton + 11))
 
-    random.seed(42)
+    random.seed(len(konu))
     for _ in range(95):
         sx = random.randint(20, 1260)
         sy = random.randint(20, 680)
@@ -378,7 +393,7 @@ def thumbnail_olustur(konu, sure_dk, cikti="thumbnail.jpg"):
         boyut = random.choice([1, 1, 2])
         draw.ellipse((sx, sy, sx + boyut, sy + boyut), fill=(parlaklik, parlaklik - 10, parlaklik - 30))
 
-    draw.rectangle((28, 28, 1252, 692), outline=(185, 150, 55), width=2)
+    draw.rectangle((28, 28, 1252, 692), outline=altin_renk, width=2)
     draw.ellipse((565, 65, 715, 215), fill=(238, 222, 175))
     draw.ellipse((598, 52, 738, 192), fill=(8, 11, 20))
 
@@ -391,7 +406,7 @@ def thumbnail_olustur(konu, sure_dk, cikti="thumbnail.jpg"):
         font_ust = ImageFont.load_default()
         font_ana = ImageFont.load_default()
 
-    draw.text((640, 265), f"CALM HISTORY FOR SLEEP  •  {int(sure_dk)} MIN", fill=(215, 178, 65), font=font_ust, anchor="mm")
+    draw.text((640, 265), f"CALM HISTORY FOR SLEEP  •  {int(sure_dk)} MIN", fill=altin_renk, font=font_ust, anchor="mm")
 
     kelimeler = konu.split()
     satirlar, mevcut = [], ""
@@ -410,7 +425,7 @@ def thumbnail_olustur(konu, sure_dk, cikti="thumbnail.jpg"):
         draw.text((640, y_pos), s, fill=(244, 241, 234), font=font_ana, anchor="mm")
         y_pos += 66
 
-    draw.rounded_rectangle((450, 595, 830, 642), radius=20, fill=(22, 28, 44), outline=(185, 150, 55), width=1)
+    draw.rounded_rectangle((450, 595, 830, 642), radius=20, fill=(22, 28, 44), outline=altin_renk, width=1)
     draw.text((640, 618), "SOFT NARRATION & NIGHT AMBIENCE", fill=(210, 205, 190), font=font_rozet, anchor="mm")
 
     img.save(cikti, quality=94)
@@ -481,7 +496,7 @@ def shorts_fragman_uretip_yukle(youtube, ana_video, ana_video_id, konu):
     shorts_dosya = "sleep_trailer_shorts.mp4"
     try:
         subprocess.run([
-            "ffmpeg", "-y", "-loglevel", "error", "-i", ana_video, "-t", "55",
+            "ffmpeg", "-y", "-loglevel", "error", "-ss", "120", "-i", ana_video, "-t", "55",
             "-vf", (
                 "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,"
                 "scale=1080:1920,"
@@ -499,7 +514,7 @@ def shorts_fragman_uretip_yukle(youtube, ana_video, ana_video_id, konu):
             "snippet": {
                 "title": f"Fall Asleep in 2 Minutes: {konu[:55]} #shorts #sleephistory",
                 "description": (
-                    f"Listen to the full 45-minute calming sleep story here: {yt_kisa_host}/{ana_video_id}\n\n"
+                    f"Listen to the full calming historical sleep story here: {yt_kisa_host}/{ana_video_id}\n\n"
                     "#shorts #sleephistory #boringhistoryforsleep #bedtimestories #calmhistory"
                 ),
                 "tags": ["sleep history", "boring history for sleep", "shorts", "bedtime story"],
@@ -588,7 +603,8 @@ def youtube_yukle(video_dosyasi, thumb_dosyasi, vtt_dosyasi, baslik, aciklama, e
 def zaman_damgasi_formatla(saniye):
     dk = int(saniye // 60)
     sn = int(saniye % 60)
-    return f"{dk:02d}:{sn:02d}"
+    sep = ":"
+    return f"{dk:02d}{sep}{sn:02d}"
 
 def main():
     konu = konu_sec()
@@ -599,4 +615,114 @@ def main():
 
     ses_dosyalari = []
     bolum_kayitlari = []
-    chapter_satirlari = ["00
+    bas_zaman = "00" + ":" + "00"
+    chapter_satirlari = [f"{bas_zaman} Stepping Into the Quiet Past"]
+    toplam_sure = 0.0
+
+    for idx, (baslik, metin) in enumerate(bolumler, 1):
+        dosya = f"bolum_{idx}.mp3"
+        print(f"Seslendiriliyor ({idx}/8): {baslik}", flush=True)
+        ses_uret(metin, dosya, idx)
+        baslangic = toplam_sure
+        if idx > 1:
+            chapter_satirlari.append(f"{zaman_damgasi_formatla(baslangic)} {baslik}")
+        s = sure_al(dosya)
+        toplam_sure += s
+        bolum_kayitlari.append((baslangic, toplam_sure, metin))
+        ses_dosyalari.append(dosya)
+        if idx < 8:
+            ses_dosyalari.append(sessizlik_dosyasi)
+            toplam_sure += 3.5
+
+    vtt_dosyasi = altyazi_vtt_olustur(bolum_kayitlari)
+
+    with open("ses_listesi.txt", "w", encoding="utf-8") as f:
+        for s_dosya in ses_dosyalari:
+            f.write(f"file '{s_dosya}'\n")
+
+    subprocess.run([
+        "ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "ses_listesi.txt",
+        "-c", "copy", "birlesik_ses.mp3"
+    ], check=True)
+
+    final_ses_suresi = sure_al("birlesik_ses.mp3")
+    sure_dk = final_ses_suresi / 60.0
+    print(f"Toplam derin uyku anlatim suresi: {sure_dk:.1f} dakika. Ses mastering basliyor...", flush=True)
+
+    gurultu_tipi = "pink" if any(k in konu.lower() for k in ["rain", "ocean", "sea", "voyage", "river", "fog"]) else "brown"
+    lowpass_hz = "480" if gurultu_tipi == "pink" else "340"
+
+    toplam_render_sure = final_ses_suresi + 6
+    fade_baslangic = max(10, toplam_render_sure - 12)
+
+    subprocess.run([
+        "ffmpeg", "-y", "-loglevel", "error",
+        "-i", "birlesik_ses.mp3",
+        "-f", "lavfi", "-i", f"anoisesrc=d={toplam_render_sure}:c={gurultu_tipi}:r=44100:a=0.016",
+        "-f", "lavfi", "-i", f"sine=frequency=100:sample_rate=44100:duration={toplam_render_sure}",
+        "-f", "lavfi", "-i", f"sine=frequency=102.5:sample_rate=44100:duration={toplam_render_sure}",
+        "-filter_complex",
+        "[0:a]equalizer=f=110:t=q:w=1:g=3.5,equalizer=f=5200:t=q:w=1.5:g=-4.5,dynaudnorm=f=150:g=15[voice];"
+        f"[1:a]lowpass=f={lowpass_hz},afade=t=in:st=0:d=5[amb];"
+        "[2:a][3:a]amerge=inputs=2,volume=0.004[binaural];"
+        "[voice][amb][binaural]amix=inputs=3:duration=first:dropout_transition=5,afade=t=out:st=" + f"{fade_baslangic:.1f}" + ":d=10[out]",
+        "-map", "[out]", "-c:a", "aac", "-b:a", "128k", "final_ses.m4a"
+    ], check=True)
+
+    klipler = pixabay_sahneleri_indir(konu)
+    with open("video_listesi.txt", "w", encoding="utf-8") as f:
+        for tur in range(3):
+            kopya = list(klipler)
+            random.shuffle(kopya)
+            for k in kopya:
+                f.write(f"file '{k}'\n")
+
+    subprocess.run([
+        "ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "video_listesi.txt",
+        "-c", "copy", "dongu_taban.mp4"
+    ], check=True)
+
+    print("Gece modu sinematik uyku videosu birlestiriliyor...", flush=True)
+    subprocess.run([
+        "ffmpeg", "-y", "-loglevel", "error",
+        "-stream_loop", "-1", "-i", "dongu_taban.mp4",
+        "-i", "final_ses.m4a",
+        "-t", str(toplam_render_sure),
+        "-c:v", "copy",
+        "-c:a", "copy",
+        "-shortest",
+        "final_uyku_belgeseli.mp4"
+    ], check=True)
+
+    thumb = thumbnail_olustur(konu, sure_dk)
+
+    baslik_kaliplari = [
+        f"Fall Asleep to {konu} | Calm History Story for Sleep",
+        f"Boring History for Sleep: {konu} (Soothing Narration)",
+        f"{konu} — Calming Bedtime History Documentary for Deep Sleep"
+    ]
+    youtube_baslik = random.choice(baslik_kaliplari)
+
+    chapters_metni = "\n".join(chapter_satirlari)
+    youtube_aciklama = (
+        f"What was life really like during {konu}? Close your eyes, slow your breathing, and drift into deep, uninterrupted sleep with this calming historical story.\n\n"
+        "Crafted with gentle, slow-paced storytelling, subtle 2.5 Hz Delta relaxation frequencies, soft night ambience, "
+        "and dim, eye-friendly visuals designed for dark bedrooms.\n\n"
+        "Chapters:\n"
+        f"{chapters_metni}\n\n"
+        "Subscribe to Nocturne History for daily bedtime history stories and soothing documentaries.\n\n"
+        "#sleephistory #boringhistoryforsleep #bedtimestories #calmhistory #sleepdocumentary #fallasleepfast #relaxingnarration"
+    )
+    etiketler = [
+        "sleep history", "boring history for sleep", "history for sleep",
+        "fall asleep to history", "calm history documentary", "bedtime history story",
+        "soothing voice history", "ancient history sleep", "nocturne history",
+        "sleep stories for grown ups", "relaxing history", "history to fall asleep to"
+    ]
+
+    youtube_yukle("final_uyku_belgeseli.mp4", thumb, vtt_dosyasi, youtube_baslik, youtube_aciklama, etiketler, konu)
+    gecmis_konu_kaydet(konu)
+    print("Tum islemler kusursuz sekilde tamamlandi!", flush=True)
+
+if __name__ == "__main__":
+    main()
