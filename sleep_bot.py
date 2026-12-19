@@ -510,11 +510,12 @@ def shorts_fragman_uretip_yukle(youtube, ana_video, ana_video_id, konu):
         ], check=True)
 
         yt_kisa_host = "".join(["https", "://", "youtu.be"])
+        shorts_baslik = f"Fall Asleep Fast - {konu[:55]} #shorts #sleephistory"
         body = {
             "snippet": {
-                "title": f"Fall Asleep in 2 Minutes: {konu[:55]} #shorts #sleephistory",
+                "title": shorts_baslik[:100],
                 "description": (
-                    f"Listen to the full calming historical sleep story here: {yt_kisa_host}/{ana_video_id}\n\n"
+                    f"Listen to the full calming historical sleep story here -> {yt_kisa_host}/{ana_video_id}\n\n"
                     "#shorts #sleephistory #boringhistoryforsleep #bedtimestories #calmhistory"
                 ),
                 "tags": ["sleep history", "boring history for sleep", "shorts", "bedtime story"],
@@ -698,8 +699,8 @@ def main():
 
     baslik_kaliplari = [
         f"Fall Asleep to {konu} | Calm History Story for Sleep",
-        f"Boring History for Sleep: {konu} (Soothing Narration)",
-        f"{konu} — Calming Bedtime History Documentary for Deep Sleep"
+        f"Boring History for Sleep - {konu} (Soothing Narration)",
+        f"{konu} - Calming Bedtime History Documentary for Deep Sleep"
     ]
     youtube_baslik = random.choice(baslik_kaliplari)
 
