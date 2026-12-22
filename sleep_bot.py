@@ -1,729 +1,506 @@
-import os
-import re
-import json
-import time
-import math
-import random
-import subprocess
+#!/usr/bin/env python3
+"""Sleep History bot: one long video + 2 Shorts."""
+import asyncio, html, io, json, math, os, random, re, subprocess, sys, tempfile, time
+from datetime import datetime, timezone
+from pathlib import Path
+
 import requests
-from gtts import gTTS
-from PIL import Image, ImageDraw, ImageFont
-from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-def temizle(metin):
-    if not metin:
-        return ""
-    metin = str(metin).strip()
-    m = re.search(r'\((https?://[^\)]+)\)', metin)
-    if m:
-        return m.group(1).strip()
-    return metin.replace("[", "").replace("]", "").strip()
+MODELS = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-2.5-flash"]
+VOICES = ["en-US-AndrewNeural", "en-GB-RyanNeural", "en-US-AriaNeural"]
+COOLDOWN_SECONDS = 259200
+VISUAL_SECONDS, SLIDE, FADE, FPS = 780, 28, 2, 15
+MIN_SECONDS, CHAPTERS, MAX_CHAPTERS = 35 * 60, 7, 8
+DIM = "colorchannelmixer=rr=0.66:gg=0.61:bb=0.52"   # about 40% darker, warm
+ROOT = Path(__file__).resolve().parent
+STATE, OUT = ROOT / "state.json", ROOT / "output"
+UA = {"User-Agent": f"SleepHistoryBot/1.0 (https://github.com/{os.getenv('GITHUB_REPOSITORY', 'local/bot')})"}
+BLOCKED = ("shutterstock", "gettyimages", "istock", "alamy", "dreamstime", "depositphotos", "logo", "watermark")
+ENC = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-r", str(FPS),
+       "-g", str(FPS * 2), "-an", "-f", "mpegts"]
 
-GEMINI_KEY = temizle(os.environ.get("GEMINI_API_KEY", ""))
-PIXABAY_KEY = temizle(os.environ.get("PIXABAY_API_KEY", ""))
-YT_CLIENT_ID = temizle(os.environ.get("YT_CLIENT_ID", ""))
-YT_CLIENT_SECRET = temizle(os.environ.get("YT_CLIENT_SECRET", ""))
-YT_REFRESH_TOKEN = temizle(os.environ.get("YT_REFRESH_TOKEN", ""))
+def log(*a):
+    print(*a, flush=True)
 
-HAFIZA_DOSYASI = "gecmis_uyku_konulari.txt"
-AKTIF_MODELLER = None
+def load_state():
+    s = {"topics": [], "last_upload": 0, "used_images": []}
+    if STATE.exists():
+        s.update(json.loads(STATE.read_text(encoding="utf-8")))
+    if isinstance(s["last_upload"], dict):
+        s["last_upload"] = s["last_upload"].get("en", 0)
+    if isinstance(s["topics"], dict):
+        s["topics"] = s["topics"].get("en", [])
+    return s
 
-KONU_HAVUZU = [
-    "A Quiet Night Inside the Great Library of Alexandria in 200 BC",
-    "The Peaceful Daily Life of a Medieval Monastery Scribe",
-    "Walking Through the Rainy Streets of Ancient Kyoto at Midnight",
-    "Life Aboard a Quiet Merchant Ship Crossing the Ancient Mediterranean",
-    "The Silent Watchtower on Hadrian's Wall During a Winter Snowfall",
-    "An Evening in an Ancient Roman Bathhouse and Villa Garden",
-    "The Forgotten Astronomers of Ancient Babylon Watching the Night Sky",
-    "A Quiet Journey Along the Silk Road Caravanserai at Dusk",
-    "Inside a 17th Century Candlelit Clockmaker's Workshop in Geneva",
-    "The Peaceful Life of an Ancient Egyptian Temple Keeper Along the Nile",
-    "A Rainy Evening in a Victorian London Bookshop in 1885",
-    "The Quiet Villages of the Ancient Inca Empire High in the Andes",
-    "Working the Night Shift at a 19th Century Coastal Lighthouse in Maine",
-    "The Glassblowers of Murano Island in Renaissance Venice at Dusk",
-    "A Calm Autumn Evening in an Edo Period Japanese Tea House",
-    "The Ancient Cartographers of Baghdad Mapping the Known World",
-    "Life Inside a Quiet Roman Olive Grove Estate in Tuscany",
-    "A Snowbound Winter Night in a Medieval Alpine Abbey",
-    "The Royal Botanical Gardens of Ancient Nineveh After Sunset",
-    "Sailing the Quiet Fjords of 9th Century Norway Under the Northern Lights",
-    "An Evening in a 16th Century Dutch Painter's Candlelit Studio",
-    "The Peaceful Tea Caravans Crossing the Misty Mountains of Yunnan",
-    "A Quiet Night in the Hanging Gardens of Ancient Mesopotamia",
-    "The Monastery Bells of Medieval Ireland on a Foggy Morning",
-    "Life as an Ancient Greek Potter in Classical Athens at Twilight",
-    "A Rainy Night Inside an Old Parisian Printing Press in 1750",
-    "The Quiet Desert Oasis of Siwa Under a Million Stars",
-    "An Evening Walk Through the Lantern-Lit Alleys of Ancient Chang'an",
-    "The Forgotten Watchmakers of the Black Forest in Winter",
-    "A Calm Voyage Down the Nile River on a Royal Papyrus Barge",
-    "Inside a Quiet Apothecary Shop in 15th Century Florence",
-    "The Night Archivists of Constantinople Copying Ancient Scrolls",
-    "A Foggy Evening at an Old Scottish Highland Stone Cottage in 1780",
-    "The Peaceful Bamboo Forests and Paper Makers of Ancient Korea",
-    "Stargazing from an Ancient Mayan Observatory in Chichen Itza"
-]
+def save_state(s):
+    s["used_images"] = s["used_images"][-3000:]
+    STATE.write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
 
-def gecmis_konulari_oku():
-    if os.path.exists(HAFIZA_DOSYASI):
-        with open(HAFIZA_DOSYASI, "r", encoding="utf-8") as f:
-            return [satir.strip() for satir in f if satir.strip()]
-    return []
-
-def gecmis_konu_kaydet(konu):
-    with open(HAFIZA_DOSYASI, "a", encoding="utf-8") as f:
-        f.write(konu.strip() + "\n")
-
-def gemini_modellerini_kesfet():
-    global AKTIF_MODELLER
-    if AKTIF_MODELLER is not None:
-        return AKTIF_MODELLER
-
-    sabit_havuz = [
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-2.0-flash",
-        "gemini-2.0-flash-lite",
-        "gemini-flash-latest",
-        "gemini-flash-lite-latest",
-        "gemini-2.5-pro",
-        "gemini-1.5-flash",
-        "gemini-1.5-flash-8b",
-        "gemini-1.5-pro",
-        "gemma-3-27b-it",
-        "gemma-3-12b-it"
-    ]
-
-    host = "".join(["https", "://", "generativelanguage.googleapis.com"])
-    bulunanlar = []
-    try:
-        r = requests.get(f"{host}/v1beta/models?key={GEMINI_KEY}", timeout=20)
-        if r.status_code == 200:
-            for m in r.json().get("models", []):
-                methods = m.get("supportedGenerationMethods", [])
-                if "generateContent" in methods:
-                    ad = m.get("name", "").replace("models/", "").strip()
-                    if any(k in ad for k in ["gemini", "gemma"]) and not any(
-                        yasak in ad for yasak in ["embedding", "imagen", "veo", "aqa", "tts", "audio", "robotics", "computer-use"]
-                    ):
-                        bulunanlar.append(ad)
-    except Exception as e:
-        print(f"Model kesif uyarisi: {e}", flush=True)
-
-    birlesik = []
-    for m in sabit_havuz + bulunanlar:
-        if m and m not in birlesik:
-            birlesik.append(m)
-
-    AKTIF_MODELLER = birlesik
-    print(f"Aktif Gemini model havuzu ({len(AKTIF_MODELLER)} model) hazir.", flush=True)
-    return AKTIF_MODELLER
-
-def gemini_istek(prompt, max_tokens=8192):
-    if not GEMINI_KEY:
-        raise RuntimeError("GEMINI_API_KEY bos! GitHub Secrets ayarini kontrol et.")
-
-    modeller = gemini_modellerini_kesfet()
-    host = "".join(["https", "://", "generativelanguage.googleapis.com"])
-    son_hata = ""
-
-    for tur in range(2):
-        for model in modeller:
-            url = f"{host}/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
-            payload = {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {
-                    "temperature": 0.72,
-                    "maxOutputTokens": max_tokens
-                }
-            }
+# ---------- Gemini ----------
+def gemini(prompt, check, as_json=True):
+    from google import genai
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    for model in MODELS:
+        for attempt in range(3):
             try:
-                r = requests.post(url, json=payload, timeout=90)
-                if r.status_code == 200:
-                    veri = r.json()
-                    adaylar = veri.get("candidates", [])
-                    if adaylar and "content" in adaylar[0]:
-                        parcalar = adaylar[0]["content"].get("parts", [])
-                        metin = "".join(p.get("text", "") for p in parcalar).strip()
-                        if len(metin) > 20:
-                            return metin
-                elif r.status_code == 429:
-                    son_hata = f"{model} -> 429 Kota"
-                    time.sleep(1)
-                    continue
-                elif r.status_code in (400, 404):
-                    son_hata = f"{model} -> {r.status_code}"
-                    continue
-                else:
-                    son_hata = f"{model} -> HTTP {r.status_code}"
-                    time.sleep(2)
+                cfg = {"response_mime_type": "application/json"} if as_json else None
+                text = client.models.generate_content(model=model, contents=prompt, config=cfg).text.strip()
+                data = json.loads(text) if as_json else text
+                check(data)
+                return data
             except Exception as e:
-                son_hata = f"{model} -> {e}"
-                time.sleep(1)
+                log(f"{model} try {attempt + 1}: {e}")
+                time.sleep(20 * (attempt + 1))
+    raise RuntimeError("all Gemini models failed")
 
-        if tur == 0:
-            time.sleep(10)
+def make_plan(history):
+    def check(d):
+        assert len(d["chapters"]) >= MAX_CHAPTERS and len(d["image_queries"]) >= 20
+        assert 1 <= len(d["thumb_text"].split()) <= 3 and len(d["subject"]) <= 40
+        assert d["subject"].casefold() not in [h.casefold() for h in history]
+    return gemini(f"""Plan a calm bedtime history video in English. Topic: peaceful deep history or gentle mystery
+(libraries, caravanserais, ancient observatories, scriptoria...). No war, violence, disease or horror.
+Never repeat these: {history}
+Return JSON: {{"subject": "max 40 chars, e.g. Ancient Alexandria",
+"thumb_text": "2-3 intriguing words", "thumb_query": "atmospheric historical painting search",
+"description": "3 honest sentences", "tags": ["10 tags"],
+"chapters": [{{"title": "short", "outline": "2 sentences"}} x {MAX_CHAPTERS}],
+"image_queries": ["30 specific searches for paintings, maps, ruins, manuscripts"]}}""", check)
 
-    raise RuntimeError(f"Tum Gemini modelleri denendi ancak yanit alinamadi. Son hata: {son_hata}")
+def write_chapter(plan, i, previous):
+    ch = plan["chapters"][i]
+    def check(t):
+        assert 550 <= len(t.split()) <= 900, f"{len(t.split())} words"
+    return gemini(f"""Write chapter {i + 1} of a sleep story about {plan['subject']}: "{ch['title']}".
+{ch['outline']}
+650-750 words, plain prose only (no headings, lists or markdown). Slow, soothing, second person where natural,
+rich sensory detail. Use well-established facts; say "perhaps" or "imagine" for anything invented.
+{'Open with a gentle, intriguing hook.' if i == 0 else 'Continue smoothly, no greeting or recap. Previous ending: ' + previous[-600:]}""",
+                  check, as_json=False).replace("*", "").replace("#", "")
 
-def konu_sec():
-    gecmis = gecmis_konulari_oku()
-    kalanlar = [k for k in KONU_HAVUZU if k not in gecmis]
-    if kalanlar:
-        return random.choice(kalanlar)
-    prompt = (
-        "Generate ONE unique, calming, atmospheric historical sleep story topic "
-        "about peaceful everyday life in an ancient or historical setting. "
-        f"Do NOT repeat any of these: {', '.join(gecmis[-30:])}. "
-        "Return ONLY the topic title in English, nothing else."
-    )
-    return gemini_istek(prompt, max_tokens=150).strip().strip('"')
+# ---------- voice ----------
+def ff(*args, cwd=None):
+    p = subprocess.run(["ffmpeg", "-y", "-v", "error", *map(str, args)], cwd=cwd, capture_output=True, text=True)
+    if p.returncode:
+        raise RuntimeError(p.stderr[-2000:])
 
-def uyku_senaryosu_yaz(konu):
-    print(f"8 bolumluk derin uyku senaryosu yaziliyor: {konu}", flush=True)
-    bolum_basliklari = [
-        "Stepping Into the Quiet Past",
-        "Architecture, Shadows and Evening Air",
-        "Tools, Textures and Everyday Craftsmanship",
-        "Slow Rhythms of Daily Life",
-        "Distant Sounds and Gentle Twilight",
-        "Lantern Light and Evening Preparations",
-        "Deep Night and Quiet Contemplation",
-        "Midnight Stillness and Peaceful Slumber"
-    ]
-    tam_metin_parcalari = []
-    onceki_ozet = ""
+def duration(path):
+    return float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                          "-of", "csv=p=0", str(path)]))
 
-    for idx, bolum in enumerate(bolum_basliklari, 1):
-        print(f"Senaryo bolum {idx}/8 yaziliyor...", flush=True)
-        ozel_talimat = ""
-        if idx == 1:
-            ozel_talimat = (
-                "Start immediately with a vivid, deeply atmospheric sensory hook placing the listener right inside "
-                "this historical world in the first 2 sentences (no generic greeting), then smoothly invite them "
-                "to slow their breathing, relax their shoulders, and drift through the story."
-            )
-        elif idx == 8:
-            ozel_talimat = (
-                "Make the pacing gradually slower, softer, and dreamier toward the end, "
-                "closing with a peaceful, comforting goodnight whisper that guides the listener into deep sleep."
-            )
+async def speak(text, voice, path):
+    import edge_tts
+    words = []
+    com = edge_tts.Communicate(text, voice, rate="-14%", pitch="-4Hz", boundary="WordBoundary")
+    with open(path, "wb") as f:
+        async for c in com.stream():
+            if c["type"] == "audio":
+                f.write(c["data"])
+            elif c["type"] == "WordBoundary":
+                s = c["offset"] / 1e7
+                words.append((s, s + c["duration"] / 1e7, html.unescape(c["text"])))
+    return words
 
-        baglam = f"Continue seamlessly from where the previous part ended: '{onceki_ozet}'\n" if onceki_ozet else ""
-
-        prompt = (
-            f"You are a master soothing sleep-story narrator. "
-            f"Write Part {idx} of 8 for a deeply relaxing historical sleep documentary titled '{konu}'.\n"
-            f"Focus of this chapter: {bolum}.\n"
-            f"{baglam}"
-            f"{ozel_talimat}\n"
-            "Strict Rules:\n"
-            "- Write approximately 700 to 800 words of rich, sensory, slow-paced prose.\n"
-            "- Focus on soft textures, gentle sounds (light rain, crackling fire, rustling parchment, "
-            "distant footsteps, soft wind), warm candlelight, cool night air, and fascinating historical details.\n"
-            "- NO battles, NO violence, NO shouting, NO bullet points, NO headings, NO markdown.\n"
-            "- Write ONLY continuous, soothing spoken paragraphs."
-        )
-        parca = gemini_istek(prompt)
-        parca = re.sub(r'[#*`_>-]', '', parca).strip()
-        cumleler = parca.split(".")
-        onceki_ozet = ".".join(cumleler[-3:]).strip() if len(cumleler) >= 3 else parca[-250:]
-        tam_metin_parcalari.append((bolum, parca))
-
-    return tam_metin_parcalari
-
-def ses_uret(metin, cikti_dosyasi, bolum_no):
-    ham_mp3 = f"ham_{cikti_dosyasi}"
-    for deneme in range(4):
+def tts(text, voice, path):
+    for attempt in range(5):
         try:
-            tts = gTTS(text=metin, lang="en", tld="co.uk", slow=False)
-            tts.save(ham_mp3)
-            if os.path.exists(ham_mp3) and os.path.getsize(ham_mp3) > 1000:
-                break
+            words = asyncio.run(speak(text, voice, path))
+            if words:
+                return words
         except Exception as e:
-            print(f"gTTS deneme {deneme+1} uyarisi: {e}", flush=True)
-            time.sleep(3)
+            log("tts", e)
+        time.sleep(10 * (attempt + 1))
+    raise RuntimeError("TTS failed")
 
-    pitch_orani = 0.89 if bolum_no <= 4 else (0.87 if bolum_no <= 6 else 0.85)
-    hiz_carpani = 0.94 / pitch_orani if bolum_no <= 4 else (0.90 / pitch_orani)
+def add_punctuation(words, text):
+    """WordBoundary drops punctuation; restore sentence ends from the script."""
+    pos, out = 0, []
+    for s, e, w in words:
+        j = text.find(w, pos)
+        if j >= 0:
+            pos = j + len(w)
+            tail = text[pos:pos + 1]
+            if tail and tail in ".?!,":
+                w += tail
+        out.append((s, e, w))
+    return out
 
-    subprocess.run([
-        "ffmpeg", "-y", "-loglevel", "error", "-i", ham_mp3,
-        "-af", f"asetrate=24000*{pitch_orani},aresample=24000,atempo={hiz_carpani:.4f}",
-        "-c:a", "libmp3lame", "-b:a", "128k", cikti_dosyasi
-    ], check=True)
+def narrate(plan, tmp):
+    voice = random.choice(VOICES)
+    words, marks, wavs, offset, previous, i = [], [], [], 0.0, "", 0
+    while i < CHAPTERS or (i < MAX_CHAPTERS and offset < MIN_SECONDS):
+        previous = write_chapter(plan, i, previous)
+        mp3, wav = tmp / f"ch{i}.mp3", tmp / f"ch{i}.wav"
+        w = add_punctuation(tts(previous, voice, mp3), previous)
+        ff("-i", mp3, "-af", "apad=pad_dur=2.5", "-ar", "48000", "-ac", "1", wav)
+        marks.append((offset, plan["chapters"][i]["title"]))
+        words += [(s + offset, e + offset, t) for s, e, t in w]
+        offset += duration(wav)
+        wavs.append(wav)
+        i += 1
+        log(f"chapter {i}: {offset / 60:.1f} min total")
+    (tmp / "wavs.txt").write_text("".join(f"file '{p.name}'\n" for p in wavs))
+    ff("-f", "concat", "-safe", "0", "-i", "wavs.txt", "-c", "copy", "voice.wav", cwd=tmp)
+    return words, marks, offset
 
-    try:
-        os.remove(ham_mp3)
-    except Exception:
-        pass
+def mix(voice, out, total, fade_in=15, fade_out=30):
+    fade_in, fade_out = min(fade_in, total / 4), min(fade_out, total / 4)
+    graph = ("[1:a]highpass=f=400,lowpass=f=3500,volume=0.11[rain];"
+             "[2:a]lowpass=f=250,volume=0.10[rumble];[3:a]volume=0.008[drone];"
+             "[0:a]loudnorm=I=-18:TP=-3:LRA=7,aresample=48000[v];"
+             "[v][rain][rumble][drone]amix=inputs=4:duration=first:normalize=0,alimiter=limit=0.7:level=0,"
+             f"afade=t=in:d={fade_in},afade=t=out:st={total - fade_out:.2f}:d={fade_out}[a]")
+    ff("-i", voice, "-f", "lavfi", "-i", "anoisesrc=color=pink:r=48000", "-f", "lavfi", "-i",
+       "anoisesrc=color=brown:r=48000", "-f", "lavfi", "-i", "sine=frequency=82:sample_rate=48000",
+       "-filter_complex", graph, "-map", "[a]", "-t", f"{total:.2f}", "-c:a", "aac", "-b:a", "160k", out)
 
-def sessizlik_uret(sure_sn, dosya_adi):
-    subprocess.run([
-        "ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono",
-        "-t", str(sure_sn), "-c:a", "libmp3lame", "-b:a", "64k", dosya_adi
-    ], check=True)
+# ---------- images ----------
+def commons(query):
+    r = requests.get("https://commons.wikimedia.org/w/api.php", headers=UA, timeout=30, params={
+        "action": "query", "format": "json", "generator": "search", "gsrsearch": query, "gsrnamespace": 6,
+        "gsrlimit": 25, "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 1920})
+    r.raise_for_status()
+    for p in sorted(r.json().get("query", {}).get("pages", {}).values(), key=lambda x: x.get("index", 99)):
+        i = p["imageinfo"][0]
+        meta = i.get("extmetadata", {})
+        lic = meta.get("LicenseShortName", {}).get("value", "")
+        if not re.match(r"(?i)(cc0|cc by|public domain|pd)", lic) or re.search(r"(?i)\b(nc|nd)\b", lic):
+            continue
+        if not i.get("mime", "").startswith("image/") or i.get("width", 0) < 1000:
+            continue
+        artist = html.unescape(re.sub("<[^>]+>", "", meta.get("Artist", {}).get("value", "Unknown"))).strip()
+        yield i.get("thumburl") or i["url"], f"{artist[:40]} ({lic}) {i['descriptionurl']}"
 
-def sure_al(dosya):
-    cmd = [
-        "ffprobe", "-v", "error", "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1", dosya
-    ]
-    sonuc = subprocess.check_output(cmd).decode().strip()
-    return float(sonuc)
+def ddg(query):
+    from ddgs import DDGS
+    for r in DDGS().images(query, max_results=25, safesearch="on", license_image="ModifyCommercially"):
+        if int(r.get("width") or 0) >= 1000 and int(r.get("height") or 0) >= 600:
+            yield r.get("image", ""), r.get("url", "")
 
-def vtt_zaman(sn):
-    saat = int(sn // 3600)
-    dk = int((sn % 3600) // 60)
-    saniye = sn % 60
-    sep = ":"
-    return f"{saat:02d}{sep}{dk:02d}{sep}{saniye:06.3f}"
-
-def altyazi_vtt_olustur(bolum_kayitlari, cikti="altyazi.vtt"):
-    with open(cikti, "w", encoding="utf-8") as f:
-        f.write("WEBVTT\n\n")
-        for baslangic, bitis, metin in bolum_kayitlari:
-            cumleler = [c.strip() for c in re.split(r'(?<=[.!?])\s+', metin) if c.strip()]
-            if not cumleler:
-                continue
-            toplam_karakter = sum(len(c) for c in cumleler)
-            gecen = baslangic
-            toplam_aralik = max(1.0, bitis - baslangic)
-            for c in cumleler:
-                pay = (len(c) / max(1, toplam_karakter)) * toplam_aralik
-                son = min(bitis, gecen + pay)
-                f.write(f"{vtt_zaman(gecen)} --> {vtt_zaman(son)}\n{c}\n\n")
-                gecen = son
-    return cikti
-
-def pixabay_sahneleri_indir(konu):
-    print("Konuya ozel gece modu sahneleri indiriliyor...", flush=True)
-    temel_sorgular = [
-        "candlelight dark",
-        "rain window night",
-        "old library books",
-        "fireplace cozy dark",
-        "night sky stars mountains",
-        "lantern dark street"
-    ]
-    anahtar_kelimeler = [w for w in re.findall(r'[A-Za-z]+', konu) if len(w) > 4][:2]
-    if anahtar_kelimeler:
-        temel_sorgular.append(" ".join(anahtar_kelimeler) + " night")
-
-    host = "".join(["https", "://", "pixabay.com"])
-    indirilenler = []
-
-    for i, sorgu in enumerate(temel_sorgular):
-        url = (
-            f"{host}/api/videos/?key={PIXABAY_KEY}"
-            f"&q={requests.utils.quote(sorgu)}&orientation=horizontal&per_page=6"
-        )
+def fetch_image(query, path, used):
+    for source in (commons, ddg):
         try:
-            r = requests.get(url, timeout=25)
-            if r.status_code == 200:
-                hits = r.json().get("hits", [])
-                if hits:
-                    secilen = random.choice(hits)
-                    video_url = secilen["videos"]["medium"]["url"]
-                    dosya_adi = f"ham_sahne_{i}.mp4"
-                    vr = requests.get(video_url, timeout=45)
-                    with open(dosya_adi, "wb") as f:
-                        f.write(vr.content)
-                    if os.path.getsize(dosya_adi) > 50000:
-                        indirilenler.append(dosya_adi)
-        except Exception:
-            pass
+            for url, credit in source(query):
+                if not url or url in used or any(b in (url + credit).lower() for b in BLOCKED):
+                    continue
+                try:
+                    r = requests.get(url, headers=UA, timeout=30)
+                    r.raise_for_status()
+                    img = ImageOps.exif_transpose(Image.open(io.BytesIO(r.content))).convert("RGB")
+                    if img.width < 640 or img.height < 360:
+                        continue
+                    img.thumbnail((2400, 2400))
+                    img.save(path, quality=93)
+                except Exception:
+                    continue
+                used.append(url)
+                return credit
+        except Exception as e:
+            log(source.__name__, query, e)
+    return None
 
-    if not indirilenler:
-        yedek = "ham_sahne_yedek.mp4"
-        subprocess.run([
-            "ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=#07090e:s=1280x720:d=15",
-            "-vf", "noise=alls=8:allf=t+u,vignette=PI/3.5", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", yedek
-        ], check=True)
-        indirilenler.append(yedek)
+def night_sky(path):
+    img = Image.new("RGB", (1920, 1080), "#1a1c33")
+    d = ImageDraw.Draw(img)
+    for _ in range(500):
+        x, y, r = random.randrange(1920), random.randrange(1080), random.choice((1, 1, 2))
+        d.ellipse((x, y, x + r, y + r), fill="#d8d2b8")
+    img.save(path)
 
-    random.shuffle(indirilenler)
-    parlaklik = round(random.uniform(-0.25, -0.19), 2)
-    kontrast = round(random.uniform(0.86, 0.94), 2)
-    doygunluk = round(random.uniform(0.62, 0.78), 2)
-
-    temiz_klipler = []
-    for idx, ham in enumerate(indirilenler):
-        temiz = f"klip_{idx}.mp4"
-        subprocess.run([
-            "ffmpeg", "-y", "-loglevel", "error", "-i", ham, "-t", "12",
-            "-vf", (
-                "scale=1340:754:force_original_aspect_ratio=increase,"
-                "crop=1280:720:(iw-1280)/2:(ih-720)/2,"
-                f"eq=brightness={parlaklik}:contrast={kontrast}:saturation={doygunluk},"
-                "vignette=PI/3.2,fps=24"
-            ),
-            "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p", temiz
-        ], check=True)
-        temiz_klipler.append(temiz)
-        try:
-            os.remove(ham)
-        except Exception:
-            pass
-    return temiz_klipler
-
-def thumbnail_olustur(konu, sure_dk, cikti="thumbnail.jpg"):
-    paletler = [
-        ((9, 12, 20), (215, 178, 65)),
-        ((14, 10, 22), (222, 184, 82)),
-        ((8, 16, 20), (205, 175, 75))
-    ]
-    baz_renk, altin_renk = random.choice(paletler)
-    img = Image.new("RGB", (1280, 720), color=baz_renk)
-    draw = ImageDraw.Draw(img)
-
-    for y in range(720):
-        ton = int(6 + (y / 720) * 18)
-        draw.line([(0, y), (1280, y)], fill=(ton, ton + 2, ton + 11))
-
-    random.seed(len(konu))
-    for _ in range(95):
-        sx = random.randint(20, 1260)
-        sy = random.randint(20, 680)
-        parlaklik = random.randint(120, 235)
-        boyut = random.choice([1, 1, 2])
-        draw.ellipse((sx, sy, sx + boyut, sy + boyut), fill=(parlaklik, parlaklik - 10, parlaklik - 30))
-
-    draw.rectangle((28, 28, 1252, 692), outline=altin_renk, width=2)
-    draw.ellipse((565, 65, 715, 215), fill=(238, 222, 175))
-    draw.ellipse((598, 52, 738, 192), fill=(8, 11, 20))
-
-    try:
-        font_rozet = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 26)
-        font_ust = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf", 32)
-        font_ana = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf", 50)
-    except Exception:
-        font_rozet = ImageFont.load_default()
-        font_ust = ImageFont.load_default()
-        font_ana = ImageFont.load_default()
-
-    draw.text((640, 265), f"CALM HISTORY FOR SLEEP  •  {int(sure_dk)} MIN", fill=altin_renk, font=font_ust, anchor="mm")
-
-    kelimeler = konu.split()
-    satirlar, mevcut = [], ""
-    for k in kelimeler:
-        if len(mevcut + " " + k) <= 32:
-            mevcut = (mevcut + " " + k).strip()
-        else:
-            satirlar.append(mevcut)
-            mevcut = k
-    if mevcut:
-        satirlar.append(mevcut)
-
-    y_pos = 355
-    for s in satirlar[:3]:
-        draw.text((642, y_pos + 3), s, fill=(0, 0, 0), font=font_ana, anchor="mm")
-        draw.text((640, y_pos), s, fill=(244, 241, 234), font=font_ana, anchor="mm")
-        y_pos += 66
-
-    draw.rounded_rectangle((450, 595, 830, 642), radius=20, fill=(22, 28, 44), outline=altin_renk, width=1)
-    draw.text((640, 618), "SOFT NARRATION & NIGHT AMBIENCE", fill=(210, 205, 190), font=font_rozet, anchor="mm")
-
-    img.save(cikti, quality=94)
-    return cikti
-
-def oynatma_listesine_ekle(youtube, video_id):
-    liste_adi = "Calm History Stories for Sleep (Full Episodes)"
-    try:
-        yanit = youtube.playlists().list(part="snippet", mine=True, maxResults=25).execute()
-        playlist_id = None
-        for item in yanit.get("items", []):
-            if item["snippet"]["title"] == liste_adi:
-                playlist_id = item["id"]
+def collect_images(plan, tmp, used, count):
+    images, credits = [], []
+    for q in plan["image_queries"]:
+        for query in (q, f"{plan['subject']} painting"):
+            path = tmp / f"img{len(images)}.jpg"
+            credit = fetch_image(query, path, used)
+            if credit is not None:
+                images.append(path)
+                credits.append(credit)
                 break
+        if len(images) >= count:
+            break
+    if not images:
+        images = [tmp / "sky.jpg"]
+        night_sky(images[0])
+    return images, credits
 
-        if not playlist_id:
-            yeni = youtube.playlists().insert(
-                part="snippet,status",
-                body={
-                    "snippet": {
-                        "title": liste_adi,
-                        "description": "Soothing, slow-paced historical stories designed to help you fall asleep fast."
-                    },
-                    "status": {"privacyStatus": "public"}
-                }
-            ).execute()
-            playlist_id = yeni["id"]
+# ---------- video ----------
+def render_visual(images, tmp, length):
+    """Ken Burns slides with crossfades, built in small pieces to keep memory low."""
+    n = max(1, math.ceil(length / SLIDE))
+    slide = length / n
+    fade = min(FADE, slide / 4)
+    frames = round((slide + fade) * FPS)
+    clips = []
+    for i in range(n):
+        clip = tmp / f"k{i}.ts"
+        ff("-i", images[i % len(images)], "-vf",
+           "scale=2880:1620:force_original_aspect_ratio=increase,crop=2880:1620,"
+           f"zoompan=z='1+0.08*on/{frames}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={frames}:s=1920x1080:fps={FPS},"
+           f"{DIM},setsar=1", "-frames:v", str(frames), *ENC, clip)
+        clips.append(clip)
+    parts = []
+    for i, clip in enumerate(clips):
+        start = 0 if i == 0 else fade
+        body = tmp / f"body{i}.ts"
+        extra = f",fade=t=out:st={max(slide - start - 20, 0):.2f}:d={min(20, slide - start):.2f}" if i == n - 1 else ""
+        ff("-i", clip, "-vf", f"trim=start={start}:end={slide},setpts=PTS-STARTPTS{extra}", *ENC, body)
+        parts.append(body)
+        if i < n - 1:
+            x = tmp / f"x{i}.ts"
+            ff("-i", clip, "-i", clips[i + 1], "-filter_complex",
+               f"[0:v]trim=start={slide}:end={slide + fade},setpts=PTS-STARTPTS,fps={FPS}[a];"
+               f"[1:v]trim=end={fade},setpts=PTS-STARTPTS,fps={FPS}[b];"
+               f"[a][b]xfade=duration={fade}:offset=0[v]", "-map", "[v]", *ENC, x)
+            parts.append(x)
+    concat(parts, tmp / "visual.ts", tmp)
+    return tmp / "visual.ts"
 
-        youtube.playlistItems().insert(
-            part="snippet",
-            body={
-                "snippet": {
-                    "playlistId": playlist_id,
-                    "resourceId": {
-                        "kind": "youtube#video",
-                        "videoId": video_id
-                    }
-                }
-            }
-        ).execute()
-        print("Video otomatik olarak uyku oynatma listesine eklendi.", flush=True)
-    except Exception as e:
-        print(f"Playlist uyarisi: {e}", flush=True)
+def concat(parts, out, tmp):
+    listing = tmp / "concat.txt"
+    listing.write_text("".join(f"file '{p.name}'\n" for p in parts))
+    ff("-f", "concat", "-safe", "0", "-i", listing, "-c", "copy", "-f", "mpegts", out)
 
-def sabitlenen_yorum_at(youtube, video_id):
+def stamp(t, sep="."):
+    ms = int(round(t * 1000))
+    h, m, s = ms // 3600000, ms // 60000 % 60, ms // 1000 % 60
+    return f"{h}:{m:02}:{s:02}.{ms % 1000 // 10:02}" if sep == "." else f"{h:02}:{m:02}:{s:02},{ms % 1000:03}"
+
+def ass_file(path, size, styles, events):
+    head = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {size[0]}\nPlayResY: {size[1]}\nWrapStyle: 0\n\n"
+            "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+            "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, "
+            "Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
+    for name, fs, color, align, mv in styles:
+        head += (f"Style: {name},DejaVu Sans,{fs},{color},{color},&H00000000,&H80000000,0,0,0,0,"
+                 f"100,100,0,0,1,3,1,{align},80,80,{mv},1\n")
+    head += "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    path.write_text(head + "".join(f"Dialogue: 0,{stamp(a)},{stamp(b)},{s},,0,0,0,,{t}\n"
+                                   for a, b, s, t in events), encoding="utf-8")
+
+def cues(words, size=10):
+    group = []
+    for w in words:
+        group.append(w)
+        if len(group) >= size or w[2].endswith((".", "?", "!")):
+            yield group
+            group = []
+    if group:
+        yield group
+
+def long_video(words, total, images, tmp, out):
+    length = min(VISUAL_SECONDS, total)
+    visual = render_visual(images, tmp, length)
+    events = [(g[0][0], min(g[-1][1], length), "Sub", " ".join(w for *_, w in g))
+              for g in cues(words) if g[0][0] < length]
+    ass_file(tmp / "long.ass", (1920, 1080), [("Sub", 38, "&H60E0E0E0", 2, 60)], events)
+    ff("-i", "visual.ts", "-vf", "ass=long.ass", *ENC, "subbed.ts", cwd=tmp)
+    parts = [tmp / "subbed.ts"]
+    if total > length:
+        ff("-f", "lavfi", "-i", f"color=c=black:s=1920x1080:r={FPS}:d=10", *ENC, tmp / "black.ts")
+        parts += [tmp / "black.ts"] * math.ceil((total - length) / 10)
+    concat(parts, tmp / "full.ts", tmp)
+    mix(tmp / "voice.wav", tmp / "mix.m4a", total)
+    ff("-i", tmp / "full.ts", "-i", tmp / "mix.m4a", "-map", "0:v", "-map", "1:a", "-c", "copy",
+       "-t", f"{total:.2f}", "-movflags", "+faststart", out)
+    return visual
+
+def write_srt(words, path):
+    path.write_text("".join(
+        f"{i}\n{stamp(g[0][0], ',')} --> {stamp(g[-1][1], ',')}\n{' '.join(w for *_, w in g)}\n\n"
+        for i, g in enumerate(cues(words), 1)), encoding="utf-8")
+
+# ---------- thumbnail ----------
+def font(name, size):
     try:
-        youtube.commentThreads().insert(
-            part="snippet",
-            body={
-                "snippet": {
-                    "videoId": video_id,
-                    "topLevelComment": {
-                        "snippet": {
-                            "textOriginal": (
-                                "Close your eyes, take a slow deep breath, and enjoy a peaceful night's rest. "
-                                "Which country and time are you tuning in from tonight?"
-                            )
-                        }
-                    }
-                }
-            }
-        ).execute()
-        print("Etkilesim yorumu paylasildi.", flush=True)
-    except Exception as e:
-        print(f"Yorum uyarisi: {e}", flush=True)
+        return ImageFont.truetype(name, size)
+    except OSError:
+        return ImageFont.load_default(size)
 
-def shorts_fragman_uretip_yukle(youtube, ana_video, ana_video_id, konu):
-    shorts_dosya = "sleep_trailer_shorts.mp4"
+def thumbnail(source, text, out):
+    img = ImageOps.fit(Image.open(source).convert("RGB"), (1280, 720))
+    img = Image.blend(img, Image.new("RGB", img.size, "#100a05"), 0.35)
+    mask = Image.new("L", img.size, 0)
+    ImageDraw.Draw(mask).ellipse((-150, -120, 1430, 840), fill=255)
+    img = Image.composite(img, Image.new("RGB", img.size, "black"), mask.filter(ImageFilter.GaussianBlur(160)))
+    d = ImageDraw.Draw(img)
+    lines = text.upper().split()
+    size = 170
+    while size > 60 and max(d.textlength(l, font=font("DejaVuSerif-Bold.ttf", size)) for l in lines) > 1140:
+        size -= 6
+    f = font("DejaVuSerif-Bold.ttf", size)
+    y = 360 - (len(lines) - 1) * size * 0.55
+    for line in lines:
+        d.text((646, y + 8), line, font=f, fill="black", anchor="mm")
+        d.text((640, y), line, font=f, fill="#F4D58D", anchor="mm", stroke_width=4, stroke_fill="#1a1005")
+        y += size * 1.1
+    small = font("DejaVuSans-Bold.ttf", 30)
+    badge = "SLEEP HISTORY • RAIN SOUNDS"
+    d.rounded_rectangle((30, 30, 70 + d.textlength(badge, font=small), 92), 14, fill="#1a1005", outline="#F4D58D", width=2)
+    d.text((50, 61), badge, font=small, fill="#F4D58D", anchor="lm")
+    img.save(out, quality=90)
+
+# ---------- Shorts ----------
+def pick_moments(words, limit):
+    starts = [0] + [i + 1 for i, w in enumerate(words[:-1]) if w[2].endswith((".", "?", "!"))]
+    windows = []
+    for i in starts:
+        t0, end = words[i][0], None
+        for w in words[i:]:
+            if w[1] - t0 > 51:
+                break
+            if w[1] - t0 >= 41 and w[2].endswith((".", "?", "!")):
+                end = w[1]
+                break
+        if end and end + 4 <= limit:
+            windows.append((t0, end + 4, " ".join(x[2] for x in words[i:i + 30])))
+    spaced = []
+    for w in windows:
+        if not spaced or w[0] - spaced[-1][0] >= 60:
+            spaced.append(w)
+    if len(spaced) <= 2:
+        return spaced
+    def check(d):
+        a, b = d["picks"]
+        assert a != b and all(0 <= x < len(spaced) for x in (a, b))
     try:
-        subprocess.run([
-            "ffmpeg", "-y", "-loglevel", "error", "-ss", "120", "-i", ana_video, "-t", "55",
-            "-vf", (
-                "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,"
-                "scale=1080:1920,"
-                "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf:"
-                "text='CLOSE YOUR EYES & LISTEN':fontcolor=#e6c667:fontsize=46:x=(w-text_w)/2:y=260,"
-                "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:"
-                "text='FULL SLEEP STORY ON CHANNEL':fontcolor=white:fontsize=34:x=(w-text_w)/2:y=1620"
-            ),
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "128k", shorts_dosya
-        ], check=True)
+        menu = "\n".join(f"{i}: {w[2]}" for i, w in enumerate(spaced))
+        picks = gemini(f'Choose the 2 most curiosity-provoking openings. Return {{"picks":[i,j]}}\n{menu}', check)["picks"]
+    except Exception:
+        picks = [0, len(spaced) // 2]
+    return [spaced[i] for i in picks]
 
-        yt_kisa_host = "".join(["https", "://", "youtu.be"])
-        shorts_baslik = f"Fall Asleep Fast - {konu[:55]} #shorts #sleephistory"
-        body = {
-            "snippet": {
-                "title": shorts_baslik[:100],
-                "description": (
-                    f"Listen to the full calming historical sleep story here -> {yt_kisa_host}/{ana_video_id}\n\n"
-                    "#shorts #sleephistory #boringhistoryforsleep #bedtimestories #calmhistory"
-                ),
-                "tags": ["sleep history", "boring history for sleep", "shorts", "bedtime story"],
-                "categoryId": "27"
-            },
-            "status": {
-                "privacyStatus": "public",
-                "selfDeclaredMadeForKids": False
-            }
-        }
-        media = MediaFileUpload(shorts_dosya, chunksize=4 * 1024 * 1024, resumable=True)
-        req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-        resp = None
-        while resp is None:
-            _, resp = req.next_chunk()
-        print(f"Tanitim Shorts videosu da yayinlandi! ID: {resp['id']}", flush=True)
-    except Exception as e:
-        print(f"Shorts fragman uyarisi: {e}", flush=True)
+def short_video(words, window, visual, tmp, index, out):
+    t0, t1, _ = window
+    length = t1 - t0
+    ff("-ss", f"{t0:.2f}", "-t", f"{length - 4:.2f}", "-i", tmp / "voice.wav", "-af", "apad=pad_dur=4",
+       tmp / "sv.wav")
+    mix(tmp / "sv.wav", tmp / "sa.m4a", length, 1, 2)
+    local = [(s - t0, e - t0, w) for s, e, w in words if s >= t0 and e <= t1 - 4 + 0.05]
+    events = [(0, length, "Top", r"SLEEP HISTORY •\NFULL STORY ON CHANNEL")]
+    for k in range(0, len(local), 3):
+        g = local[k:k + 3]
+        for j, (s, e, _) in enumerate(g):
+            stop = g[j + 1][0] if j + 1 < len(g) else e
+            text = " ".join(r"{\c&H00FFFF&}" + w + r"{\c&HFFFFFF&}" if n == j else w
+                            for n, (*_, w) in enumerate(g))
+            events.append((s, stop, "Sub", text))
+    events.append((length - 4, length, "Cta", r"Listen to the full 45-min story\Nto fall asleep ➔"))
+    ass_file(tmp / "short.ass", (1080, 1920), [("Top", 46, "&H008DD5F4", 8, 260), ("Sub", 68, "&H00FFFFFF", 2, 470),
+                                               ("Cta", 54, "&H008DD5F4", 5, 0)], events)
+    graph = ("[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+             "boxblur=28:6[bg];[b]scale=1040:-2,pad=iw+12:ih+12:6:6:0xF4D58D[fg];"
+             "[bg][fg]overlay=(W-w)/2:(H-h)/2-200,ass=short.ass[v]")
+    ff("-ss", f"{t0:.2f}", "-i", visual.name, "-i", "sa.m4a", "-filter_complex", graph, "-map", "[v]",
+       "-map", "1:a", "-t", f"{length:.2f}", "-c:v", "libx264", "-preset", "medium", "-crf", "21",
+       "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", out.resolve(), cwd=tmp)
 
-def youtube_yukle(video_dosyasi, thumb_dosyasi, vtt_dosyasi, baslik, aciklama, etiketler, konu):
-    print("YouTube'a yukleme basliyor...", flush=True)
-    token_uri = "".join(["https", "://", "oauth2.googleapis.com", "/token"])
-    creds = Credentials(
-        token=None,
-        refresh_token=YT_REFRESH_TOKEN,
-        token_uri=token_uri,
-        client_id=YT_CLIENT_ID,
-        client_secret=YT_CLIENT_SECRET
-    )
-    youtube = build("youtube", "v3", credentials=creds)
+# ---------- YouTube ----------
+def youtube():
+    from google.oauth2.credentials import Credentials
+    from googleapiclient.discovery import build
+    creds = Credentials(None, refresh_token=os.environ["YT_REFRESH_TOKEN_EN"],
+                        client_id=os.environ["YT_CLIENT_ID"], client_secret=os.environ["YT_CLIENT_SECRET"],
+                        token_uri="https://oauth2.googleapis.com/token")
+    return build("youtube", "v3", credentials=creds, cache_discovery=False)
 
-    body = {
-        "snippet": {
-            "title": baslik[:100],
-            "description": aciklama,
-            "tags": etiketler,
-            "categoryId": "27",
-            "defaultLanguage": "en",
-            "defaultAudioLanguage": "en"
-        },
-        "status": {
-            "privacyStatus": "public",
-            "selfDeclaredMadeForKids": False
-        }
-    }
-
-    media = MediaFileUpload(video_dosyasi, chunksize=8 * 1024 * 1024, resumable=True)
-    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-
-    response = None
-    while response is None:
-        status, response = request.next_chunk()
-
-    video_id = response["id"]
-    print(f"Ana uyku belgeseli yayinlandi! Video ID: {video_id}", flush=True)
-
+def attempt(label, action):
     try:
-        youtube.thumbnails().set(
-            videoId=video_id,
-            media_body=MediaFileUpload(thumb_dosyasi)
-        ).execute()
+        action()
     except Exception as e:
-        print(f"Thumbnail uyarisi: {e}", flush=True)
+        log(f"::warning::{label} failed: {e}")
 
-    try:
-        youtube.captions().insert(
-            part="snippet",
-            body={
-                "snippet": {
-                    "videoId": video_id,
-                    "language": "en",
-                    "name": "English (Sleep Narration)",
-                    "isDraft": False
-                }
-            },
-            media_body=MediaFileUpload(vtt_dosyasi, mimetype="text/vtt")
-        ).execute()
-        print("Zaman kodlu VTT altyazi dosyasi YouTube'a eklendi.", flush=True)
-    except Exception as e:
-        print(f"Altyazi uyarisi: {e}", flush=True)
+def upload(yt, path, title, description, tags, comment):
+    from googleapiclient.http import MediaFileUpload
+    clean = lambda s: s.replace("<", "").replace(">", "")
+    body = {"snippet": {"title": clean(title)[:100], "description": clean(description)[:4900],
+                        "tags": tags[:12], "categoryId": "27", "defaultLanguage": "en",
+                        "defaultAudioLanguage": "en"},
+            "status": {"privacyStatus": os.getenv("UPLOAD_PRIVACY") or "public",
+                       "selfDeclaredMadeForKids": False}}
+    req = yt.videos().insert(part="snippet,status", body=body,
+                             media_body=MediaFileUpload(str(path), chunksize=16 * 1024 * 1024, resumable=True))
+    res = None
+    while res is None:
+        _, res = req.next_chunk(num_retries=8)
+    vid = res["id"]
+    log("uploaded https://www.youtube.com/watch?v=" + vid)
+    attempt("comment", lambda: yt.commentThreads().insert(part="snippet", body={"snippet": {
+        "videoId": vid, "topLevelComment": {"snippet": {"textOriginal": comment}}}}).execute())
+    return vid
 
-    oynatma_listesine_ekle(youtube, video_id)
-    sabitlenen_yorum_at(youtube, video_id)
-    shorts_fragman_uretip_yukle(youtube, video_dosyasi, video_id, konu)
-
-def zaman_damgasi_formatla(saniye):
-    dk = int(saniye // 60)
-    sn = int(saniye % 60)
-    sep = ":"
-    return f"{dk:02d}{sep}{sn:02d}"
+def chapters_text(marks):
+    lines = []
+    for i, (t, title) in enumerate(marks):
+        s = int(t)
+        clock = f"{s // 3600}:{s // 60 % 60:02}:{s % 60:02}" if s >= 3600 else f"{s // 60:02}:{s % 60:02}"
+        lines.append(f"{clock} {'Introduction' if i == 0 else title}")
+    return "\n".join(lines)
 
 def main():
-    konu = konu_sec()
-    bolumler = uyku_senaryosu_yaz(konu)
+    state = load_state()
+    OUT.mkdir(exist_ok=True)
+    started = time.time()
+    (ROOT / ".keepalive").write_text(datetime.now(timezone.utc).isoformat() + "\n")
+    manual = os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    if not manual and started - state["last_upload"] < COOLDOWN_SECONDS - 3600:  # cron jitter
+        log("cooldown")
+        save_state(state)
+        return
+    yt = youtube()                    # fail early if secrets are missing
+    plan = make_plan(state["topics"][-100:])
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder)
+        words, marks, total = narrate(plan, tmp)
+        used = list(state["used_images"])
+        images, credits = collect_images(plan, tmp, used, math.ceil(VISUAL_SECONDS / SLIDE))
+        thumb_source = tmp / "thumb_src.jpg"
+        thumb_credit = fetch_image(plan["thumb_query"], thumb_source, used)
+        if thumb_credit is None:
+            thumb_source = images[0]
+        else:
+            credits.insert(0, thumb_credit)
+        thumb = OUT / "thumbnail.jpg"
+        thumbnail(thumb_source, plan["thumb_text"], thumb)
+        video = OUT / "long.mp4"
+        visual = long_video(words, total, images, tmp, video)
+        srt = OUT / "captions.srt"
+        write_srt(words, srt)
 
-    sessizlik_dosyasi = "ara_nefes.mp3"
-    sessizlik_uret(3.5, sessizlik_dosyasi)
+        title = f"Fall Asleep to the Forgotten History of {plan['subject']} | Rain Sounds & Calm Narration"
+        if len(title) > 100:
+            title = f"Fall Asleep to the History of {plan['subject']} | Rain Sounds"
+        description = (f"{plan['description']}\n\n{chapters_text(marks)}\n\n"
+                       "Narration uses a synthetic voice.\n\nImage credits:\n")
+        for c in dict.fromkeys(credits):
+            if len(description) + len(c) < 4850:
+                description += c + "\n"
+        (OUT / "credits.txt").write_text("\n".join(credits), encoding="utf-8")
+        long_id = upload(yt, video, title, description, plan["tags"],
+                         "Where are you listening from tonight? Sleep well. 🌙")
+        state["topics"].append(plan["subject"])
+        state["used_images"] = used
+        state["last_upload"] = started
+        save_state(state)             # saved now: a later error must not re-upload
 
-    ses_dosyalari = []
-    bolum_kayitlari = []
-    bas_zaman = "00" + ":" + "00"
-    chapter_satirlari = [f"{bas_zaman} Stepping Into the Quiet Past"]
-    toplam_sure = 0.0
+        from googleapiclient.http import MediaFileUpload
+        attempt("thumbnail", lambda: yt.thumbnails().set(
+            videoId=long_id, media_body=MediaFileUpload(str(thumb), mimetype="image/jpeg")).execute())
+        attempt("captions", lambda: yt.captions().insert(part="snippet", body={"snippet": {
+            "videoId": long_id, "language": "en", "name": "English"}},
+            media_body=MediaFileUpload(str(srt), mimetype="application/octet-stream")).execute())
 
-    for idx, (baslik, metin) in enumerate(bolumler, 1):
-        dosya = f"bolum_{idx}.mp3"
-        print(f"Seslendiriliyor ({idx}/8): {baslik}", flush=True)
-        ses_uret(metin, dosya, idx)
-        baslangic = toplam_sure
-        if idx > 1:
-            chapter_satirlari.append(f"{zaman_damgasi_formatla(baslangic)} {baslik}")
-        s = sure_al(dosya)
-        toplam_sure += s
-        bolum_kayitlari.append((baslangic, toplam_sure, metin))
-        ses_dosyalari.append(dosya)
-        if idx < 8:
-            ses_dosyalari.append(sessizlik_dosyasi)
-            toplam_sure += 3.5
-
-    vtt_dosyasi = altyazi_vtt_olustur(bolum_kayitlari)
-
-    with open("ses_listesi.txt", "w", encoding="utf-8") as f:
-        for s_dosya in ses_dosyalari:
-            f.write(f"file '{s_dosya}'\n")
-
-    subprocess.run([
-        "ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "ses_listesi.txt",
-        "-c", "copy", "birlesik_ses.mp3"
-    ], check=True)
-
-    final_ses_suresi = sure_al("birlesik_ses.mp3")
-    sure_dk = final_ses_suresi / 60.0
-    print(f"Toplam derin uyku anlatim suresi: {sure_dk:.1f} dakika. Ses mastering basliyor...", flush=True)
-
-    gurultu_tipi = "pink" if any(k in konu.lower() for k in ["rain", "ocean", "sea", "voyage", "river", "fog"]) else "brown"
-    lowpass_hz = "480" if gurultu_tipi == "pink" else "340"
-
-    toplam_render_sure = final_ses_suresi + 6
-    fade_baslangic = max(10, toplam_render_sure - 12)
-
-    subprocess.run([
-        "ffmpeg", "-y", "-loglevel", "error",
-        "-i", "birlesik_ses.mp3",
-        "-f", "lavfi", "-i", f"anoisesrc=d={toplam_render_sure}:c={gurultu_tipi}:r=44100:a=0.016",
-        "-f", "lavfi", "-i", f"sine=frequency=100:sample_rate=44100:duration={toplam_render_sure}",
-        "-f", "lavfi", "-i", f"sine=frequency=102.5:sample_rate=44100:duration={toplam_render_sure}",
-        "-filter_complex",
-        "[0:a]equalizer=f=110:t=q:w=1:g=3.5,equalizer=f=5200:t=q:w=1.5:g=-4.5,dynaudnorm=f=150:g=15[voice];"
-        f"[1:a]lowpass=f={lowpass_hz},afade=t=in:st=0:d=5[amb];"
-        "[2:a][3:a]amerge=inputs=2,volume=0.004[binaural];"
-        "[voice][amb][binaural]amix=inputs=3:duration=first:dropout_transition=5,afade=t=out:st=" + f"{fade_baslangic:.1f}" + ":d=10[out]",
-        "-map", "[out]", "-c:a", "aac", "-b:a", "128k", "final_ses.m4a"
-    ], check=True)
-
-    klipler = pixabay_sahneleri_indir(konu)
-    with open("video_listesi.txt", "w", encoding="utf-8") as f:
-        for tur in range(3):
-            kopya = list(klipler)
-            random.shuffle(kopya)
-            for k in kopya:
-                f.write(f"file '{k}'\n")
-
-    subprocess.run([
-        "ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "video_listesi.txt",
-        "-c", "copy", "dongu_taban.mp4"
-    ], check=True)
-
-    print("Gece modu sinematik uyku videosu birlestiriliyor...", flush=True)
-    subprocess.run([
-        "ffmpeg", "-y", "-loglevel", "error",
-        "-stream_loop", "-1", "-i", "dongu_taban.mp4",
-        "-i", "final_ses.m4a",
-        "-t", str(toplam_render_sure),
-        "-c:v", "copy",
-        "-c:a", "copy",
-        "-shortest",
-        "final_uyku_belgeseli.mp4"
-    ], check=True)
-
-    thumb = thumbnail_olustur(konu, sure_dk)
-
-    baslik_kaliplari = [
-        f"Fall Asleep to {konu} | Calm History Story for Sleep",
-        f"Boring History for Sleep - {konu} (Soothing Narration)",
-        f"{konu} - Calming Bedtime History Documentary for Deep Sleep"
-    ]
-    youtube_baslik = random.choice(baslik_kaliplari)
-
-    chapters_metni = "\n".join(chapter_satirlari)
-    youtube_aciklama = (
-        f"What was life really like during {konu}? Close your eyes, slow your breathing, and drift into deep, uninterrupted sleep with this calming historical story.\n\n"
-        "Crafted with gentle, slow-paced storytelling, subtle 2.5 Hz Delta relaxation frequencies, soft night ambience, "
-        "and dim, eye-friendly visuals designed for dark bedrooms.\n\n"
-        "Chapters:\n"
-        f"{chapters_metni}\n\n"
-        "Subscribe to Nocturne History for daily bedtime history stories and soothing documentaries.\n\n"
-        "#sleephistory #boringhistoryforsleep #bedtimestories #calmhistory #sleepdocumentary #fallasleepfast #relaxingnarration"
-    )
-    etiketler = [
-        "sleep history", "boring history for sleep", "history for sleep",
-        "fall asleep to history", "calm history documentary", "bedtime history story",
-        "soothing voice history", "ancient history sleep", "nocturne history",
-        "sleep stories for grown ups", "relaxing history", "history to fall asleep to"
-    ]
-
-    youtube_yukle("final_uyku_belgeseli.mp4", thumb, vtt_dosyasi, youtube_baslik, youtube_aciklama, etiketler, konu)
-    gecmis_konu_kaydet(konu)
-    print("Tum islemler kusursuz sekilde tamamlandi!", flush=True)
+        url = f"https://www.youtube.com/watch?v={long_id}"
+        for i, window in enumerate(pick_moments(words, min(720, total)), 1):
+            def make_short():
+                short = OUT / f"short{i}.mp4"
+                short_video(words, window, visual, tmp, i, short)
+                hook = window[2].split(".")[0][:70]
+                upload(yt, short, f"{hook}… #shorts",
+                       f"Full sleep story: {url}\n\n#shorts #sleephistory\n\n" + "\n".join(credits[:6]),
+                       plan["tags"], f"Full story here: {url}")
+            attempt(f"short {i}", make_short)
 
 if __name__ == "__main__":
     main()
